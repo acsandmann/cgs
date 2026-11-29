@@ -7,7 +7,10 @@ use crate::view::NativeView;
 use crate::window::{Window, WindowRef};
 use crate::{CGPoint, CGRect, CGSize, Ui};
 
-pub struct SettingsWindow(Window);
+pub struct SettingsWindow {
+    _editing: super::editing::EndEditing,
+    window: Window,
+}
 impl SettingsWindow {
     pub fn new(ui: &Ui, title: &str) -> Self {
         Self::from_window(
@@ -43,7 +46,8 @@ impl SettingsWindow {
                 .native
                 .setStyleMask(window.native.styleMask() | NSWindowStyleMask::FullSizeContentView);
         }
-        Self(window)
+        let editing = super::editing::EndEditing::new(&window.native);
+        Self { _editing: editing, window }
     }
 
     pub fn page_title(mut self, ui: &Ui, title: Rc<crate::text::Label>) -> Self {
@@ -54,58 +58,62 @@ impl SettingsWindow {
             })));
         title.max_width(180.0);
         title.height(20.0);
-        self.0.native.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        self.window.native.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         let toolbar =
             crate::navigation::Toolbar::navigation_title(ui, "cgs.settings.pages", Some(title));
-        toolbar.attach(&self.0.native);
-        self.0.toolbar.take();
-        self.0.toolbar.set(Rc::new(toolbar)).ok();
+        toolbar.attach(&self.window.native);
+        self.window.toolbar.take();
+        self.window.toolbar.set(Rc::new(toolbar)).ok();
         self
     }
 
     pub fn toolbar(&self) -> &Rc<crate::navigation::Toolbar> {
-        self.0.toolbar.get_or_init(|| {
+        self.window.toolbar.get_or_init(|| {
             let toolbar = Rc::new(crate::navigation::Toolbar::navigation(
-                &Ui::new(self.0.native.mtm()),
+                &Ui::new(self.window.native.mtm()),
                 "cgs.settings",
             ));
-            toolbar.attach(&self.0.native);
+            toolbar.attach(&self.window.native);
             toolbar
         })
     }
 
-    pub fn content(self, content: impl NativeView) -> Self {
+    pub fn content(mut self, content: impl NativeView) -> Self {
         // NSWindow adopts a controller view's frame on attachment. Keep the requested
         // size rather than laying out at the controller's default size first.
         if let Some(controller) = content.view_controller() {
-            let size = self.0.native.contentRectForFrameRect(self.0.native.frame()).size;
+            let size = self.window.native.contentRectForFrameRect(self.window.native.frame()).size;
             controller.view().setFrame(CGRect::new(CGPoint::new(0.0, 0.0), size));
         }
-        Self(self.0.content(content))
+        self.window = self.window.content(content);
+        self
     }
 
     pub fn show(&self) {
         self.toolbar();
-        self.0.show();
+        self.window.show();
     }
 
-    pub fn hide(&self) { self.0.hide(); }
+    pub fn hide(&self) { self.window.hide(); }
 
-    pub fn close(&self) { self.0.close(); }
+    pub fn close(&self) { self.window.close(); }
 
     pub fn ns_window(&self) -> &NSWindow {
         self.toolbar();
-        self.0.ns_window()
+        self.window.ns_window()
     }
 
-    pub fn on_close(self, f: impl FnMut() + 'static) -> Self { Self(self.0.on_close(f)) }
+    pub fn on_close(mut self, f: impl FnMut() + 'static) -> Self {
+        self.window = self.window.on_close(f);
+        self
+    }
 
     pub fn handle(&self) -> WindowRef { WindowRef::new(self.ns_window()) }
 
     /// Bring the window forward; accessory apps must activate to accept keyboard input.
     pub fn present(&self) {
         #[allow(deprecated)]
-        NSApplication::sharedApplication(self.0.native.mtm()).activateIgnoringOtherApps(true);
+        NSApplication::sharedApplication(self.window.native.mtm()).activateIgnoringOtherApps(true);
         self.show();
     }
 

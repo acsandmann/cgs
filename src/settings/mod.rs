@@ -1,5 +1,6 @@
 //! Settings-window building blocks: rows, groups, pages, navigation and validation.
 
+mod editing;
 mod group;
 mod navigation;
 mod page;
