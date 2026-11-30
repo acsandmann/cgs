@@ -1991,6 +1991,13 @@ impl DesktopSnapshot {
                 return;
             };
             let size = unsafe { display.frame() }.size;
+            // A discovery already under way may have begun before a mode change.
+            if size != objc2_core_graphics::CGDisplayBounds(display_id).size {
+                result.finished = true;
+                result.error = Some("display changed during discovery".into());
+                notify();
+                return;
+            }
             let width = (size.width * scale).ceil().clamp(1., 16384.) as usize;
             let height = (size.height * scale).ceil().clamp(1., 16384.) as usize;
             if !lease.reserve(width * height * 8) {
@@ -2035,8 +2042,12 @@ impl DesktopSnapshot {
                             return;
                         }
                         state.finished = true;
-                        state.image = unsafe { Retained::retain(image) };
-                        if state.image.is_none() {
+                        if size == objc2_core_graphics::CGDisplayBounds(display_id).size {
+                            state.image = unsafe { Retained::retain(image) };
+                        } else {
+                            state.error = Some("display changed during capture".into());
+                        }
+                        if state.image.is_none() && state.error.is_none() {
                             state.error = Some(
                                 unsafe { error.as_ref() }
                                     .map(ToString::to_string)
@@ -2056,12 +2067,9 @@ impl DesktopSnapshot {
                 );
             }
         });
-        // Unlock/display changes can leave a recent inventory without this
-        // display. An empty source list must not make that cache look usable.
-        let missing_display = INVENTORY.lock().unwrap().content.as_ref().is_none_or(|(_, c)| {
-            !unsafe { c.shareable.displays() }.iter().any(|d| unsafe { d.displayID() } == display_id)
-        });
-        request_inventory(Some((&discovery, &wake)), &[], missing_display);
+        // Always discover afresh: only the first result is used, and a cached
+        // display may predate a display mode change.
+        request_inventory(Some((&discovery, &wake)), &[], true);
         let pending = Arc::downgrade(&state);
         let _ = DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(
             dispatch2::DispatchQoS::UserInitiated,
