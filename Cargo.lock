@@ -29,10 +29,11 @@ dependencies = [
 
 [[package]]
 name = "cgs"
-version = "0.5.2"
+version = "0.5.6"
 dependencies = [
  "block2",
  "dispatch2",
+ "libc",
  "multitouch",
  "objc2",
  "objc2-app-kit",
@@ -203,6 +204,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags",
+ "block2",
  "objc2",
  "objc2-core-foundation",
 ]
