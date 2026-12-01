@@ -7,7 +7,8 @@ use objc2_quartz_core::CATransform3D;
 use super::private::{
     G_CONNECTION, SLSTransactionCommit, SLSTransactionCreate, SLSTransactionMoveWindowWithGroup,
     SLSTransactionOrderWindow, SLSTransactionSetSurfaceBounds, SLSTransactionSetWindowAlpha,
-    SLSTransactionSetWindowShape, SLSTransactionSetWindowTransform3D,
+    SLSTransactionSetWindowLevel, SLSTransactionSetWindowShape, SLSTransactionSetWindowSubLevel,
+    SLSTransactionSetWindowTransform3D,
 };
 use super::window::{CFRegion, CgsWindow, CgsWindowError};
 
@@ -66,7 +67,20 @@ impl WindowTransaction {
 
     /// Order `window` directly above `relative` (both ordered in by the commit).
     pub fn order_above(&self, window: &CgsWindow, relative: &CgsWindow) {
-        unsafe { SLSTransactionOrderWindow(self.as_ptr(), window.id(), 1, relative.id()) };
+        self.order_relative(window, relative.id(), false);
+    }
+
+    /// Queue ordering relative to another on-screen window in the same batch.
+    pub fn order_relative(&self, window: &CgsWindow, relative: u32, below: bool) {
+        unsafe { SLSTransactionOrderWindow(self.as_ptr(), window.id(), if below { -1 } else { 1 }, relative) };
+    }
+
+    pub fn set_level(&self, window: &CgsWindow, level: i32, sublevel: i32) -> Result<(), CgsWindowError> {
+        unsafe {
+            super::cg_ok(SLSTransactionSetWindowLevel(self.as_ptr(), window.id(), level))
+                .and_then(|_| super::cg_ok(SLSTransactionSetWindowSubLevel(self.as_ptr(), window.id(), sublevel)))
+                .map_err(CgsWindowError::Level)
+        }
     }
 
     pub(crate) fn set_surface_bounds(&self, window_id: u32, surface_id: u32, bounds: CGRect) {

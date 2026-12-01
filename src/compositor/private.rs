@@ -108,6 +108,8 @@ unsafe extern "C" {
         transform: *const objc2_quartz_core::CATransform3D,
     );
     pub fn SLSTransactionSetWindowAlpha(transaction: *mut CFType, wid: u32, alpha: f32);
+    pub fn SLSTransactionSetWindowLevel(transaction: *mut CFType, wid: u32, level: i32) -> CGError;
+    pub fn SLSTransactionSetWindowSubLevel(transaction: *mut CFType, wid: u32, level: i32) -> CGError;
     pub fn SLSTransactionOrderWindow(
         transaction: *mut CFType,
         wid: u32,
