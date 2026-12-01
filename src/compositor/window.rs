@@ -193,39 +193,37 @@ impl CgsWindow {
 
     /// Creates a transparent window ready for a directly bound compositor surface.
     pub fn new_compositor(frame: CGRect, corner_radius: f64) -> Result<Self, CgsWindowError> {
-        unsafe {
-            let connection = *G_CONNECTION;
-            let frame_region = CFRegion::from_rounded_rect(frame.size, corner_radius)
-                .map_err(CgsWindowError::Region)?;
-            let empty_region = CFRegion::empty().map_err(CgsWindowError::Region)?;
-            let mut tags: u64 = (1 << 1) | (1 << 9) | (1 << 16);
-            let mut wid: WindowId = 0;
+        let window = Self::compositor(frame, corner_radius, 2, 0)?;
+        window.set_resolution(2.0)?;
+        window.set_opacity(false)?;
+        window.clear_backing(frame.size)?;
+        Ok(window)
+    }
 
-            cg_ok(SLSNewWindowWithOpaqueShapeAndContext(
-                connection,
-                2,
-                frame_region.as_ptr(),
-                empty_region.as_ptr(),
-                COMPOSITOR_WINDOW_OPTIONS,
-                &mut tags,
-                frame.origin.x as f32,
-                frame.origin.y as f32,
-                TAG_BITSET_LEN,
-                &mut wid,
-                ptr::null_mut(),
-            ))
-            .map_err(CgsWindowError::Window)?;
+    pub(super) fn compositor(
+        frame: CGRect, radius: f64, kind: i32, extra_tags: u64,
+    ) -> Result<Self, CgsWindowError> {
+        Self::compositor_with_options(frame, radius, kind, extra_tags, COMPOSITOR_WINDOW_OPTIONS)
+    }
 
-            let window = Self {
-                id: wid,
-                connection,
-                owned: true,
-            };
-            window.set_resolution(2.0)?;
-            window.set_opacity(false)?;
-            window.clear_backing(frame.size)?;
-            Ok(window)
+    pub(super) fn compositor_with_options(
+        frame: CGRect, radius: f64, kind: i32, extra_tags: u64, options: i32,
+    ) -> Result<Self, CgsWindowError> {
+        let connection = *G_CONNECTION;
+        let shape = CFRegion::from_rounded_rect(frame.size, radius).map_err(CgsWindowError::Region)?;
+        let opaque = CFRegion::empty().map_err(CgsWindowError::Region)?;
+        let mut tags = (1 << 1) | (1 << 9) | (1 << 16) | extra_tags;
+        let mut id = 0;
+        cg_ok(unsafe {
+            SLSNewWindowWithOpaqueShapeAndContext(connection, kind, shape.as_ptr(),
+                opaque.as_ptr(), options, &mut tags,
+                frame.origin.x as f32, frame.origin.y as f32, TAG_BITSET_LEN,
+                &mut id, ptr::null_mut())
+        }).map_err(CgsWindowError::Window)?;
+        if id == 0 {
+            return Err(CgsWindowError::Window(CGError(1000)));
         }
+        Ok(Self { id, connection, owned: true })
     }
 
     #[inline]

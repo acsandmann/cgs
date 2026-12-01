@@ -73,3 +73,74 @@ pub fn release_layer_tree(root: &CALayer) {
         }
     }
 }
+
+
+/// Owns a SkyLight compositor window with a Core Animation layer attached.
+pub struct LayerWindow {
+    window: super::CgsWindow,
+    context: objc2::rc::Retained<objc2::runtime::AnyObject>,
+}
+
+impl LayerWindow {
+    pub fn supported() -> bool {
+        attachment().is_some() && objc2::runtime::AnyClass::get(c"CAContext").is_some()
+    }
+
+    pub fn new(frame: CGRect, layer: &CALayer) -> Result<Self, super::CgsWindowError> {
+        Self::new_with_bridge(frame, layer, false)
+    }
+
+    /// Keep WMBridge enabled for ordering relative to managed application windows.
+    pub fn new_managed(frame: CGRect, layer: &CALayer) -> Result<Self, super::CgsWindowError> {
+        Self::new_with_bridge(frame, layer, true)
+    }
+
+    fn new_with_bridge(frame: CGRect, layer: &CALayer, managed: bool) -> Result<Self, super::CgsWindowError> {
+        use objc2::{msg_send, rc::Retained, runtime::{AnyClass, AnyObject}};
+        use objc2_core_graphics::CGError;
+        let unavailable = || super::CgsWindowError::Window(CGError(1000));
+        let attach = attachment().ok_or_else(unavailable)?;
+        let class = AnyClass::get(c"CAContext").ok_or_else(unavailable)?;
+        let connection = *super::G_CONNECTION;
+        let context: Option<Retained<AnyObject>> = unsafe {
+            msg_send![class, contextWithCGSConnection: connection as u32, options: Option::<&AnyObject>::None]
+        };
+        let native = Self {
+            context: context.ok_or_else(unavailable)?,
+            window: if managed {
+                super::CgsWindow::compositor_with_options(frame, 0., 5, 1 << 18, 13)?
+            } else {
+                super::CgsWindow::compositor(frame, 0., 5, 1 << 18)?
+            },
+        };
+        unsafe {
+            let _: () = msg_send![&native.context, setLayer: layer];
+            super::cg_ok(attach(connection, native.window.id(), &native.context))
+                .map_err(super::CgsWindowError::Window)?;
+        }
+        native.window.set_opacity(false)?;
+        native.window.disable_shadow();
+        Ok(native)
+    }
+
+    pub fn window(&self) -> &super::CgsWindow { &self.window }
+}
+
+impl Drop for LayerWindow {
+    fn drop(&mut self) {
+        unsafe {
+            let _: () = objc2::msg_send![&self.context, setLayer: Option::<&CALayer>::None];
+            let _: () = objc2::msg_send![&self.context, invalidate];
+        }
+    }
+}
+
+type Attach = unsafe extern "C" fn(i32, u32, &objc2::runtime::AnyObject) -> objc2_core_graphics::CGError;
+
+fn attachment() -> Option<Attach> {
+    static ATTACH: std::sync::OnceLock<Option<Attach>> = std::sync::OnceLock::new();
+    *ATTACH.get_or_init(|| unsafe {
+        let symbol = libc::dlsym(libc::RTLD_DEFAULT, c"SLSSetWindowLayerContext".as_ptr());
+        (!symbol.is_null()).then(|| std::mem::transmute::<*mut std::ffi::c_void, Attach>(symbol))
+    })
+}

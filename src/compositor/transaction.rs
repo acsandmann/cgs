@@ -66,7 +66,12 @@ impl WindowTransaction {
 
     /// Order `window` directly above `relative` (both ordered in by the commit).
     pub fn order_above(&self, window: &CgsWindow, relative: &CgsWindow) {
-        unsafe { SLSTransactionOrderWindow(self.as_ptr(), window.id(), 1, relative.id()) };
+        self.order_relative(window, relative.id(), false);
+    }
+
+    /// Queue ordering relative to another on-screen window in the same batch.
+    pub fn order_relative(&self, window: &CgsWindow, relative: u32, below: bool) {
+        unsafe { SLSTransactionOrderWindow(self.as_ptr(), window.id(), if below { -1 } else { 1 }, relative) };
     }
 
     pub(crate) fn set_surface_bounds(&self, window_id: u32, surface_id: u32, bounds: CGRect) {
