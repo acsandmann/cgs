@@ -185,6 +185,12 @@ impl CgsWindow {
     pub(super) fn compositor(
         frame: CGRect, radius: f64, kind: i32, extra_tags: u64,
     ) -> Result<Self, CgsWindowError> {
+        Self::compositor_with_options(frame, radius, kind, extra_tags, COMPOSITOR_WINDOW_OPTIONS)
+    }
+
+    pub(super) fn compositor_with_options(
+        frame: CGRect, radius: f64, kind: i32, extra_tags: u64, options: i32,
+    ) -> Result<Self, CgsWindowError> {
         let connection = *G_CONNECTION;
         let shape = CFRegion::from_rounded_rect(frame.size, radius).map_err(CgsWindowError::Region)?;
         let opaque = CFRegion::empty().map_err(CgsWindowError::Region)?;
@@ -192,7 +198,7 @@ impl CgsWindow {
         let mut id = 0;
         cg_ok(unsafe {
             SLSNewWindowWithOpaqueShapeAndContext(connection, kind, shape.as_ptr(),
-                opaque.as_ptr(), COMPOSITOR_WINDOW_OPTIONS, &mut tags,
+                opaque.as_ptr(), options, &mut tags,
                 frame.origin.x as f32, frame.origin.y as f32, TAG_BITSET_LEN,
                 &mut id, ptr::null_mut())
         }).map_err(CgsWindowError::Window)?;

@@ -87,6 +87,15 @@ impl LayerWindow {
     }
 
     pub fn new(frame: CGRect, layer: &CALayer) -> Result<Self, super::CgsWindowError> {
+        Self::new_with_bridge(frame, layer, false)
+    }
+
+    /// Keep WMBridge enabled for ordering relative to managed application windows.
+    pub fn new_managed(frame: CGRect, layer: &CALayer) -> Result<Self, super::CgsWindowError> {
+        Self::new_with_bridge(frame, layer, true)
+    }
+
+    fn new_with_bridge(frame: CGRect, layer: &CALayer, managed: bool) -> Result<Self, super::CgsWindowError> {
         use objc2::{msg_send, rc::Retained, runtime::{AnyClass, AnyObject}};
         use objc2_core_graphics::CGError;
         let unavailable = || super::CgsWindowError::Window(CGError(1000));
@@ -98,7 +107,11 @@ impl LayerWindow {
         };
         let native = Self {
             context: context.ok_or_else(unavailable)?,
-            window: super::CgsWindow::compositor(frame, 0., 5, 1 << 18)?,
+            window: if managed {
+                super::CgsWindow::compositor_with_options(frame, 0., 5, 1 << 18, 13)?
+            } else {
+                super::CgsWindow::compositor(frame, 0., 5, 1 << 18)?
+            },
         };
         unsafe {
             let _: () = msg_send![&native.context, setLayer: layer];
