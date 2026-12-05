@@ -1,6 +1,7 @@
 //! WindowServer-hosted Metal previews. All control and presentation is owner-thread confined.
 //! Capture callbacks only replace a single retained, immutable sample; they never render.
 mod capture;
+mod compact;
 mod gpu;
 mod layer;
 mod pacing;
@@ -95,6 +96,15 @@ impl From<&Preview> for PreviewSource {
             frame_interval: Duration::from_secs_f64(1. / 120.),
         }
     }
+}
+
+/// Minimum visible-content pixel size for a cached opening preview.
+#[derive(Clone, Copy)]
+pub struct WarmPreviewSize {
+    pub window_id: u32,
+    pub process_id: i32,
+    pub width: usize,
+    pub height: usize,
 }
 
 /// Shared scene transform in display-local points; clipping remains in viewport coordinates.

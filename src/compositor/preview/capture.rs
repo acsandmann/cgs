@@ -1,12 +1,12 @@
 use std::collections::HashMap;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchRetained};
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchRetained, GlobalQueueIdentifier};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, ClassType, DeclaredClass, define_class, msg_send, sel};
@@ -22,21 +22,18 @@ use objc2_metal::{
 };
 use objc2_screen_capture_kit::*;
 
+use super::compact::Compaction;
 use super::gpu::Gpu;
 use super::{
     CaptureMode, CaptureResolution, Preview, PreviewError, PreviewResult, PreviewSource,
-    PreviewStats, SourceStatus, Wake,
+    PreviewStats, SourceStatus, Wake, WarmPreviewSize,
 };
 
-// A retained SCK sample is immutable here. No attachment mutation, base-address
-// access, or CPU writes are allowed. Exclusive mailbox transfer hands the sample
-// from the serial capture queue to the owner; Metal reads its IOSurface. Keeping
-// the *sample*, not just the IOSurface/texture, pins the CV pool entry until GPU
-// completion. CoreMedia retain/release may occur on either queue.
+// Keeping the sample pins its CV pool entry through CA/GPU reads and a possible
+// read-only pixel lock on the compaction queue. Published pixels and attachments
+// are immutable, and CoreMedia retain/release is safe on either queue.
 pub(super) struct Sample(pub CFRetained<CMSampleBuffer>);
 unsafe impl Send for Sample {}
-// Shared references only clone the retain or release after a command completes;
-// the immutable sample and its attachments are never mutated.
 unsafe impl Sync for Sample {}
 
 #[derive(Clone, Copy, PartialEq)]
@@ -913,31 +910,80 @@ struct CachedFrame {
     frame: Frame,
     refresh: bool,
     reusable: bool,
+    compaction: Option<Compaction>,
     priority: i32,
 }
 // Owner-thread texture/sample reuse only: never transfer Metal objects across
 // threads. No streams or clocks survive close. Bound the shared closed-session
 // cache independently of the bounded 128 MiB open-session cache.
 thread_local! {
+    static COMPACTING: Cell<bool> = const { Cell::new(false) };
     static REUSABLE: std::cell::RefCell<Vec<CachedFrame>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 const REUSABLE_BYTES: usize = 32 * 1024 * 1024;
 const SESSION_FRAME_BYTES: usize = 128 * 1024 * 1024;
-fn retain_reusable(frame: &CachedFrame) {
+fn retain_reusable(frame: &CachedFrame, size: Option<WarmPreviewSize>) {
     // Native/oversized buffers are deliberately excluded from this small cache.
     if !frame.reusable || frame.frame.bytes > 4 * 1024 * 1024 {
         return;
     }
     REUSABLE.with(|cache| {
         let mut cache = cache.borrow_mut();
+        if cache.iter().any(|f| {
+            f.window_id == frame.window_id
+                && f.process_id == frame.process_id
+                && f.frame.received >= frame.frame.received
+        }) {
+            return;
+        }
         cache.retain(|f| f.window_id != frame.window_id);
-        cache.push(frame.clone());
+        let mut frame = frame.clone();
+        frame.compaction =
+            size.and_then(|size| Compaction::new(frame.frame.dimensions, frame.frame.uv, size));
+        cache.push(frame);
         let mut bytes: usize = cache.iter().map(|f| f.frame.bytes).sum();
         while bytes > REUSABLE_BYTES {
             bytes -= cache.remove(0).frame.bytes;
         }
     });
 }
+fn compact_reusable() {
+    if COMPACTING.get() {
+        return;
+    }
+    let next = REUSABLE.with(|cache| {
+        cache.borrow_mut().iter_mut().find_map(|f| {
+            Some((f.compaction.take()?, f.frame.sequence, f.frame.sample.clone(), f.frame.bytes))
+        })
+    });
+    let Some((plan, sequence, sample, bytes)) = next else {
+        return;
+    };
+    COMPACTING.set(true);
+    DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Background))
+        .exec_async(move || {
+            let compacted = objc2::rc::autoreleasepool(|_| plan.copy(&sample, bytes));
+            drop(sample);
+            DispatchQueue::main().exec_async(move || {
+                if let Some((sample, bytes)) = compacted {
+                    REUSABLE.with(|cache| {
+                        let mut cache = cache.borrow_mut();
+                        if let Some(f) = cache.iter_mut().find(|f| f.frame.sequence == sequence) {
+                            f.frame.sample = Arc::new(sample);
+                            f.frame.texture = Rc::default();
+                            f.frame.bytes = bytes;
+                            f.frame.dimensions = (plan.dimensions[0], plan.dimensions[1]);
+                            f.frame.uv = plan.uv;
+                            f.frame.sequence = FRAME_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                }
+                COMPACTING.set(false);
+                compact_reusable();
+            });
+        });
+}
+
 fn cache_frame(
     cache: &mut Vec<CachedFrame>,
     slot: &mut Slot,
@@ -951,6 +997,7 @@ fn cache_frame(
         frame,
         refresh: false,
         reusable: slot.request.resolution != CaptureResolution::Native,
+        compaction: None,
         priority: slot.request.priority,
     });
     trim_frames(cache, unavailable);
@@ -1018,11 +1065,17 @@ impl Captures {
     }
 
     pub fn clear(&mut self) {
+        self.park(std::iter::empty());
+    }
+
+    pub fn park(&mut self, sizes: impl Iterator<Item = WarmPreviewSize>) {
+        let sizes: HashMap<_, _> =
+            sizes.map(|size| ((size.window_id, size.process_id), size)).collect();
         for slot in &mut self.slots {
             cache_frame(&mut self.cached, slot, &mut self.unavailable);
         }
         for frame in &self.cached {
-            retain_reusable(frame);
+            retain_reusable(frame, sizes.get(&(frame.window_id, frame.process_id)).copied());
         }
         self.requested.clear();
         self.retire_all();
@@ -1035,6 +1088,9 @@ impl Captures {
         self.native_sizes.clear();
         self.capacity_limit = 0;
         self.reconcile = false;
+        if !sizes.is_empty() {
+            compact_reusable();
+        }
     }
 
     fn retire_all(&mut self) {
@@ -1614,6 +1670,16 @@ impl Captures {
                         * 1e6) as u64;
             }
             let first = slot.frame.is_none();
+            if first {
+                // This source can now present new pixels. Release its parked
+                // copy too, even if no later Overview session reuses this cache.
+                REUSABLE.with(|cache| {
+                    cache.borrow_mut().retain(|f| {
+                        f.window_id != slot.request.window_id
+                            || f.process_id != slot.request.process_id
+                    });
+                });
+            }
             self.cached.retain(|f| f.window_id != slot.request.window_id);
             slot.frame = Some(Frame {
                 dimensions: (CVPixelBufferGetWidth(&image), CVPixelBufferGetHeight(&image)),
@@ -1696,6 +1762,7 @@ impl Captures {
             frame: frame.clone(),
             refresh: true,
             reusable: false,
+            compaction: None,
             priority: self
                 .requested
                 .iter()

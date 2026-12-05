@@ -8,7 +8,7 @@ use std::time::Instant;
 use objc2::MainThreadMarker;
 
 use super::capture::{Captures, Frame};
-use super::{PreviewError, PreviewResult, PreviewSource, PreviewStats, SourceStatus, Wake};
+use super::{PreviewError, PreviewResult, PreviewSource, PreviewStats, SourceStatus, Wake, WarmPreviewSize};
 
 /// An immutable retained capture sample for a Core Animation preview.
 /// No Metal texture is created when acquiring or displaying this handle.
@@ -97,6 +97,13 @@ impl PreviewCaptureSession {
         let mut stats = PreviewStats::default();
         self.captures.stats(&mut stats);
         stats
+    }
+
+    /// Stop capture and compact parked thumbnails asynchronously where their
+    /// existing pixels exceed the host's opening size.
+    pub fn park(&mut self, sizes: impl Iterator<Item = WarmPreviewSize>) {
+        self.captures.park(sizes);
+        self.sources.clear();
     }
 
     pub fn clear(&mut self) {
