@@ -1987,6 +1987,9 @@ fn display_time(sample: &CMSampleBuffer) -> f64 {
     }
 }
 
+/// A retained, directly presentable desktop snapshot.
+pub struct DesktopSurfaceFrame(pub(super) Frame);
+
 /// One asynchronous desktop-only snapshot for backgrounds whose native image URL
 /// is unavailable (for example a deleted source file or an animated wallpaper).
 /// Shares discovery and the process capture budget. No capture stream is created.
@@ -2001,11 +2004,9 @@ pub struct DesktopSnapshot {
 struct DesktopState {
     started: bool,
     finished: bool,
-    image: Option<Retained<objc2_core_graphics::CGImage>>,
+    sample: Option<Sample>,
     error: Option<String>,
 }
-// CGImage is immutable. Transfer through this mutex; only the owner installs it in CA.
-unsafe impl Send for DesktopState {}
 impl DesktopSnapshot {
     pub fn new(
         display_id: u32,
@@ -2097,11 +2098,12 @@ impl DesktopSnapshot {
                 config.setWidth(width);
                 config.setHeight(height);
                 config.setShowsCursor(false);
+                config.setPixelFormat(kCVPixelFormatType_32BGRA);
             }
             let result = Arc::downgrade(&state);
             let notify = notify.clone();
             let callback = RcBlock::new(
-                move |image: *mut objc2_core_graphics::CGImage, error: *mut NSError| {
+                move |sample: *mut CMSampleBuffer, error: *mut NSError| {
                     let _lease = &lease;
                     if let Some(state) = result.upgrade() {
                         let mut state = state.lock().unwrap();
@@ -2110,11 +2112,19 @@ impl DesktopSnapshot {
                         }
                         state.finished = true;
                         if size == objc2_core_graphics::CGDisplayBounds(display_id).size {
-                            state.image = unsafe { Retained::retain(image) };
+                            state.sample = std::ptr::NonNull::new(sample).and_then(|sample| {
+                                let sample = unsafe { CFRetained::retain(sample) };
+                                let buffer = unsafe { sample.image_buffer() }?;
+                                if CVPixelBufferGetPixelFormatType(&buffer) != kCVPixelFormatType_32BGRA {
+                                    return None;
+                                }
+                                CVPixelBufferGetIOSurface(Some(&buffer))?;
+                                Some(Sample(sample))
+                            });
                         } else {
                             state.error = Some("display changed during capture".into());
                         }
-                        if state.image.is_none() && state.error.is_none() {
+                        if state.sample.is_none() && state.error.is_none() {
                             state.error = Some(
                                 unsafe { error.as_ref() }
                                     .map(ToString::to_string)
@@ -2127,7 +2137,7 @@ impl DesktopSnapshot {
                 },
             );
             unsafe {
-                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                SCScreenshotManager::captureSampleBufferWithFilter_configuration_completionHandler(
                     &filter,
                     &config,
                     Some(&callback),
@@ -2159,11 +2169,55 @@ impl DesktopSnapshot {
         })
     }
 
+    /// Take the snapshot once as an IOSurface suitable for Core Animation.
+    pub fn take_frame(&self) -> Result<Option<DesktopSurfaceFrame>, String> {
+        let Some(sample) = self.take_sample()? else { return Ok(None) };
+        let image = unsafe { sample.0.image_buffer() }
+            .ok_or_else(|| "desktop snapshot lost its pixel buffer".to_owned())?;
+        let sequence = FRAME_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        Ok(Some(DesktopSurfaceFrame(Frame {
+            texture: Rc::default(),
+            sample: Arc::new(sample),
+            uv: [0., 0., 1., 1.],
+            sequence,
+            display_time: 0.,
+            bytes: CVPixelBufferGetBytesPerRow(&image) * CVPixelBufferGetHeight(&image),
+            dimensions: (CVPixelBufferGetWidth(&image), CVPixelBufferGetHeight(&image)),
+            received: Instant::now(),
+        })))
+    }
+
+    /// Take the snapshot once as a CGImage for callers that need a raster image.
     pub fn take_image(&self) -> Result<Option<Retained<objc2_core_graphics::CGImage>>, String> {
+        let Some(sample) = self.take_sample()? else { return Ok(None) };
+        let buffer = unsafe { sample.0.image_buffer() }
+            .ok_or_else(|| "desktop snapshot lost its pixel buffer".to_owned())?;
+        let mut image = std::ptr::null_mut();
+        let status = unsafe {
+            VTCreateCGImageFromCVPixelBuffer(&buffer, None, std::ptr::NonNull::from(&mut image))
+        };
+        if status != 0 {
+            return Err(format!("desktop image conversion failed with status {status}"));
+        }
+        unsafe { Retained::from_raw(image) }
+            .map(Some)
+            .ok_or_else(|| "desktop image conversion returned no image".into())
+    }
+
+    fn take_sample(&self) -> Result<Option<Sample>, String> {
         let mut state = self.state.lock().unwrap();
         if let Some(error) = state.error.take() {
             return Err(error);
         }
-        Ok(state.image.take())
+        Ok(state.sample.take())
     }
+}
+
+#[link(name = "VideoToolbox", kind = "framework")]
+unsafe extern "C-unwind" {
+    fn VTCreateCGImageFromCVPixelBuffer(
+        buffer: &CVPixelBuffer,
+        options: Option<&CFDictionary>,
+        image: std::ptr::NonNull<*mut objc2_core_graphics::CGImage>,
+    ) -> i32;
 }

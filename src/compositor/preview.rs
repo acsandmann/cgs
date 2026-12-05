@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use capture::Captures;
-pub use capture::DesktopSnapshot;
+pub use capture::{DesktopSnapshot, DesktopSurfaceFrame};
 use gpu::Gpu;
 pub use layer::PreviewLayer;
 use objc2::rc::Retained;
