@@ -371,8 +371,8 @@ pub struct PreviewCompositor {
     _owner: std::marker::PhantomData<Rc<()>>,
 }
 impl PreviewCompositor {
-    /// Start shared content discovery early, before constructing the overview UI.
-    /// Only immutable descriptions are cached briefly; no capture or display clock starts.
+    /// Check capture permission and briefly prewarm window discovery on systems
+    /// that require a shared inventory.
     pub fn prepare() -> PreviewResult<()> {
         if !objc2_core_graphics::CGPreflightScreenCaptureAccess() {
             return Err(PreviewError::PermissionDenied);

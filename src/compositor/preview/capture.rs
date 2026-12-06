@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -190,17 +190,13 @@ define_class!(
 // Mutable capture state lives in mailboxes, not these shared descriptions.
 #[derive(Clone)]
 struct Content {
-    shareable: Retained<SCShareableContent>,
     windows: Arc<HashMap<u32, WindowDescription>>,
+    full_inventory: bool,
 }
 impl Content {
-    fn new(shareable: Retained<SCShareableContent>) -> Self {
-        let windows = unsafe { shareable.windows() }
-            .iter()
-            .filter_map(WindowDescription::new)
-            .map(|window| (window.id, window))
-            .collect();
-        Self { shareable, windows: Arc::new(windows) }
+    fn new(windows: impl Iterator<Item = WindowDescription>, full_inventory: bool) -> Self {
+        let windows = windows.map(|window| (window.id, window)).collect();
+        Self { windows: Arc::new(windows), full_inventory }
     }
 
     fn contains(&self, id: u32, pid: i32) -> bool {
@@ -214,77 +210,135 @@ struct Discovery {
     pending: bool,
 }
 
-// Share discovery across displays and quick reopenings. This retains only
-// immutable metadata, never streams or pixel buffers, and runs no idle timer.
+// Older systems share normal-layer window metadata across displays for up to five seconds.
+const INVENTORY_TTL: Duration = Duration::from_secs(5);
 #[derive(Default)]
 struct Inventory {
     content: Option<(Instant, Content)>,
     pending: bool,
-    waiters: Vec<(std::sync::Weak<Mutex<Discovery>>, std::sync::Weak<Wake>)>,
+    cache_result: bool,
+    waiters: Vec<(Weak<Mutex<Discovery>>, Weak<Wake>)>,
+}
+impl Inventory {
+    fn expire(&mut self) {
+        if self.content.as_ref().is_some_and(|(time, _)| time.elapsed() >= INVENTORY_TTL) {
+            self.content = None;
+        }
+    }
 }
 static INVENTORY: std::sync::LazyLock<Mutex<Inventory>> = std::sync::LazyLock::new(Mutex::default);
-pub(super) fn prepare() { request_inventory(None, &[], false); }
+
+pub(super) fn prepare() {
+    if !direct_discovery_supported() {
+        request_inventory(None, &[], false);
+    }
+}
+
 fn request_inventory(
-    waiter: Option<(&Arc<Mutex<Discovery>>, &Arc<Wake>)>,
+    waiter: Option<(Weak<Mutex<Discovery>>, &Arc<Wake>)>,
     requested: &[PreviewSource],
     fresh: bool,
 ) {
     let mut inventory = INVENTORY.lock().unwrap();
-    if !fresh {
-        if let Some((time, content)) = &inventory.content {
-            let current = time.elapsed() < std::time::Duration::from_secs(5)
-                && requested.iter().all(|p| {
-                    content.contains(p.window_id, p.process_id)
-                });
-            // Start known identities immediately, even when discovery must
-            // refresh. Each source still checks the caller's owning PID. Missing
-            // IDs stay pending until fresh discovery returns; stale metadata is
-            // never used to manufacture an SCWindow for an unknown source.
-            if let Some((discovery, wake)) = waiter {
-                let mut discovery = discovery.lock().unwrap();
-                discovery.pending = !current;
-                discovery.result = Some(Ok(content.clone()));
-                drop(discovery);
+    let waiter = match waiter {
+        Some((discovery, wake)) => {
+            let Some(discovery) = discovery.upgrade() else { return };
+            Some((discovery, wake))
+        }
+        None => None,
+    };
+    inventory.expire();
+    let mut cached_wake = None;
+    if let Some((_, content)) = inventory.content.as_ref().filter(|_| !fresh) {
+        let current = requested.iter().all(|p| content.contains(p.window_id, p.process_id));
+        // Start known identities while refreshing the inventory for missing sources.
+        if let Some((discovery, wake)) = &waiter {
+            let mut discovery = discovery.lock().unwrap();
+            discovery.pending = !current;
+            discovery.result = Some(Ok(content.clone()));
+            cached_wake = Some(*wake);
+        }
+        if current {
+            drop(inventory);
+            if let Some(wake) = cached_wake {
                 wake.notify();
             }
-            if current {
-                return;
-            }
+            return;
         }
     }
     if let Some((discovery, wake)) = waiter {
         inventory.waiters.retain(|(d, _)| d.strong_count() != 0);
-        inventory.waiters.push((Arc::downgrade(discovery), Arc::downgrade(wake)));
+        inventory.waiters.push((Arc::downgrade(&discovery), Arc::downgrade(wake)));
     }
-    if inventory.pending {
+    let start = !inventory.pending;
+    if start {
+        inventory.pending = true;
+        inventory.cache_result = true;
+    }
+    drop(inventory);
+    if let Some(wake) = cached_wake {
+        wake.notify();
+    }
+    if !start {
         return;
     }
-    inventory.pending = true;
-    drop(inventory);
-    let callback = RcBlock::new(|content: *mut SCShareableContent, error: *mut NSError| {
-        let result = unsafe { Retained::retain(content) }.map(Content::new).ok_or_else(|| {
-            unsafe { error.as_ref() }
-                .map(ToString::to_string)
-                .unwrap_or_else(|| "content discovery returned no content".into())
+
+    request_shareable_content(true, |result| {
+        let result = result.map(|shareable| {
+            Content::new(
+                unsafe { shareable.windows() }
+                    .iter()
+                    .filter(|window| unsafe { window.windowLayer() } == 0)
+                    .filter_map(WindowDescription::new),
+                true,
+            )
         });
         let mut inventory = INVENTORY.lock().unwrap();
-        inventory.content = result.as_ref().ok().map(|c| (Instant::now(), c.clone()));
+        if inventory.cache_result {
+            inventory.content = result.as_ref().ok().map(|c| (Instant::now(), c.clone()));
+        }
+        let cached = inventory.content.is_some();
         inventory.pending = false;
-        let waiters = std::mem::take(&mut inventory.waiters);
-        drop(inventory);
-        for (discovery, wake) in waiters {
-            if let Some(discovery) = discovery.upgrade() {
+        let wakes: Vec<_> = std::mem::take(&mut inventory.waiters)
+            .into_iter()
+            .filter_map(|(discovery, wake)| {
+                let discovery = discovery.upgrade()?;
                 let mut discovery = discovery.lock().unwrap();
                 discovery.result = Some(result.clone());
                 discovery.pending = false;
-            }
-            if let Some(wake) = wake.upgrade() {
-                wake.notify();
-            }
+                wake.upgrade()
+            })
+            .collect();
+        drop(inventory);
+        if cached {
+            let _ = DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
+                DispatchQoS::Utility,
+            ))
+            .after(INVENTORY_TTL.try_into().unwrap(), || INVENTORY.lock().unwrap().expire());
+        }
+        for wake in wakes {
+            wake.notify();
         }
     });
+}
+
+fn request_shareable_content(
+    excluding_desktop_windows: bool,
+    complete: impl Fn(Result<Retained<SCShareableContent>, String>) + Send + Sync + 'static,
+) {
+    let callback = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
+        complete(unsafe { Retained::retain(content) }.ok_or_else(|| {
+            unsafe { error.as_ref() }
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "content discovery returned no content".into())
+        }));
+    });
     unsafe {
-        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, false, &callback);
+        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
+            excluding_desktop_windows,
+            false,
+            &callback,
+        );
     }
 }
 
@@ -497,7 +551,6 @@ impl StreamControl {
 }
 
 struct Slot {
-    provisional: bool,
     _lease: Arc<StreamLease>,
     request: PreviewSource,
     native_dimensions: (usize, usize),
@@ -669,18 +722,13 @@ impl WindowDescription {
 }
 unsafe impl Send for WindowDescription {}
 
-#[derive(Default)]
-struct DirectDiscovery {
-    started: bool,
-    result: Option<Vec<WindowDescription>>,
-}
 // This private initializer was validated on macOS 27. Other releases use normal
 // SCK discovery. It only constructs metadata: capture still uses authorized SCK.
 fn direct_discovery_supported() -> bool {
     NSProcessInfo::processInfo().operatingSystemVersion().majorVersion == 27
         && unsafe { msg_send![SCWindow::class(), instancesRespondToSelector: sel!(initWithDict:)] }
 }
-fn direct_windows(requested: &[(u32, i32)]) -> Vec<WindowDescription> {
+fn direct_windows(requested: &[PreviewSource]) -> Option<Vec<WindowDescription>> {
     use objc2::runtime::AnyObject;
     use objc2_core_foundation::CFArray;
     use objc2_core_graphics::CGWindowListCreateDescriptionFromArray;
@@ -689,13 +737,13 @@ fn direct_windows(requested: &[(u32, i32)]) -> Vec<WindowDescription> {
         // opaque pointer values. Null callbacks keep CF from retaining them.
         let mut ids: Vec<_> = requested
             .iter()
-            .map(|&(id, _)| id as usize as *const std::ffi::c_void)
+            .map(|source| source.window_id as usize as *const std::ffi::c_void)
             .collect();
         let list = unsafe {
             CFArray::new(None, ids.as_mut_ptr(), ids.len() as isize, std::ptr::null())
                 .and_then(|ids| CGWindowListCreateDescriptionFromArray(Some(&ids)))
         };
-        let Some(list) = list else { return Vec::new() };
+        let list = list?;
         // CFArray/CFDictionary are toll-free bridged. The retained CF list owns
         // every dictionary throughout this read-only traversal.
         let list =
@@ -714,30 +762,16 @@ fn direct_windows(requested: &[(u32, i32)]) -> Vec<WindowDescription> {
                 continue;
             };
             let identity = (id_number.unsignedIntValue(), pid_number.intValue());
-            if !requested.contains(&identity) {
+            if !requested.iter().any(|p| (p.window_id, p.process_id) == identity) {
                 continue;
             }
-            let Some(bounds) = entry.objectForKey(ns_string!("kCGWindowBounds")) else {
-                continue;
-            };
-            let Some(bounds) = bounds.downcast_ref::<NSDictionary>() else {
-                continue;
-            };
-            let Some(x) = bounds.objectForKey(ns_string!("X")) else {
-                continue;
-            };
-            let Some(y) = bounds.objectForKey(ns_string!("Y")) else {
-                continue;
-            };
-            let Some(width) = bounds.objectForKey(ns_string!("Width")) else {
-                continue;
-            };
-            let Some(height) = bounds.objectForKey(ns_string!("Height")) else {
-                continue;
-            };
-            let Some(layer) = entry.objectForKey(ns_string!("kCGWindowLayer")) else {
-                continue;
-            };
+            let bounds = entry.objectForKey(ns_string!("kCGWindowBounds"))?;
+            let bounds = bounds.downcast_ref::<NSDictionary>()?;
+            let x = bounds.objectForKey(ns_string!("X"))?;
+            let y = bounds.objectForKey(ns_string!("Y"))?;
+            let width = bounds.objectForKey(ns_string!("Width"))?;
+            let height = bounds.objectForKey(ns_string!("Height"))?;
+            let layer = entry.objectForKey(ns_string!("kCGWindowLayer"))?;
             let active = NSNumber::new_bool(true);
             let on_screen = entry.objectForKey(ns_string!("kCGWindowIsOnscreen"));
             let dict = NSDictionary::<NSString, AnyObject>::from_slices(
@@ -768,24 +802,16 @@ fn direct_windows(requested: &[(u32, i32)]) -> Vec<WindowDescription> {
             );
             let window: Option<Retained<SCWindow>> =
                 unsafe { msg_send![SCWindow::alloc(), initWithDict: &*dict] };
-            if let Some(window) = window {
-                if unsafe {
-                    window.windowID() == identity.0
-                        && window
-                            .owningApplication()
-                            .is_some_and(|app| app.processID() == identity.1)
-                } {
-                    windows.push(WindowDescription {
-                        window,
-                        id: identity.0,
-                        pid: identity.1,
-                    });
-                }
+            let description = WindowDescription::new(window?)?;
+            if (description.id, description.pid) != identity {
+                return None;
             }
+            windows.push(description);
         }
-        windows
+        Some(windows)
     }))
-    .unwrap_or_default()
+    .ok()
+    .flatten()
 }
 
 struct Opened {
@@ -794,7 +820,6 @@ struct Opened {
 }
 unsafe impl Send for Opened {}
 struct Opening {
-    provisional: bool,
     window_id: u32,
     process_id: i32,
     result: Arc<Mutex<Option<Result<Opened, String>>>>,
@@ -885,7 +910,6 @@ fn open_source(
     };
     let opened = Opened {
         slot: Slot {
-            provisional: false,
             _lease: lease,
             request,
             native_dimensions,
@@ -1022,8 +1046,6 @@ pub(super) struct Captures {
     requested: Vec<PreviewSource>,
     windows: Option<Vec<WindowDescription>>,
     discovery: Arc<Mutex<Discovery>>,
-    direct: Arc<Mutex<DirectDiscovery>>,
-    direct_used: bool,
     queue: DispatchRetained<DispatchQueue>,
     controls: DispatchRetained<DispatchQueue>,
     wake: Arc<Wake>,
@@ -1039,15 +1061,14 @@ pub(super) struct Captures {
 impl Captures {
     pub fn new(owner_wake: Arc<Wake>) -> Self {
         let wake = Wake::new(move || owner_wake.notify());
-        let captures = Self {
+        prepare();
+        Self {
             cached: Default::default(),
             slots: Vec::with_capacity(8),
             opening: Vec::with_capacity(8),
             requested: Vec::new(),
             windows: None,
             discovery: Arc::default(),
-            direct: Arc::default(),
-            direct_used: false,
             queue: DispatchQueue::new("cgs.preview.capture", None),
             controls: DispatchQueue::new("cgs.preview.control", None),
             wake,
@@ -1059,9 +1080,7 @@ impl Captures {
             pump_us: 0,
             reused_dirty: false,
             native_sizes: Default::default(),
-        };
-        captures.discover();
-        captures
+        }
     }
 
     pub fn clear(&mut self) {
@@ -1082,8 +1101,13 @@ impl Captures {
         self.opening.clear();
         self.cached.clear();
         self.windows = None;
-        self.direct = Arc::default();
-        self.direct_used = false;
+        self.discovery = Arc::default();
+        {
+            let mut inventory = INVENTORY.lock().unwrap();
+            inventory.content = None;
+            // An outstanding request can still deliver to other active sessions.
+            inventory.cache_result = false;
+        }
         self.unavailable.clear();
         self.native_sizes.clear();
         self.capacity_limit = 0;
@@ -1181,13 +1205,13 @@ impl Captures {
             }
             keep
         });
-        if self.windows.as_ref().is_none_or(|windows| {
-            identities_changed
-                && self
-                    .requested
+        if identities_changed
+            && self.windows.as_ref().is_none_or(|windows| {
+                self.requested
                     .iter()
                     .any(|p| !windows.iter().any(|w| w.id == p.window_id && w.pid == p.process_id))
-        }) {
+            })
+        {
             self.discover();
         }
         self.pump()
@@ -1215,50 +1239,51 @@ impl Captures {
         }
     }
 
-    fn discover(&self) { self.discover_fresh(false); }
+    fn discover(&mut self) { self.discover_fresh(false); }
 
-    fn discover_fresh(&self, fresh: bool) {
-        let mut discovery = self.discovery.lock().unwrap();
-        let request = !discovery.pending;
-        discovery.pending = true;
-        drop(discovery);
-        if request {
-            request_inventory(Some((&self.discovery, &self.wake)), &self.requested, fresh);
-        }
-        if self.windows.is_none()
-            && !self.requested.is_empty()
-            && !matches!(self.discovery.lock().unwrap().result, Some(Ok(_)))
-            && direct_discovery_supported()
-        {
-            let mut direct = self.direct.lock().unwrap();
-            if !direct.started {
-                direct.started = true;
-                drop(direct);
-                let result = self.direct.clone();
-                let requested: Vec<_> =
-                    self.requested.iter().map(|p| (p.window_id, p.process_id)).collect();
-                let wake = self.wake.clone();
-                DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(
-                    dispatch2::DispatchQoS::UserInitiated,
-                ))
-                .exec_async(move || {
-                    let windows = objc2::rc::autoreleasepool(|_| direct_windows(&requested));
-                    result.lock().unwrap().result = Some(windows);
+    fn discover_fresh(&mut self, fresh: bool) {
+        if direct_discovery_supported() {
+            if self.requested.is_empty() {
+                return;
+            }
+            // Match results to the request that produced them, even if another
+            // scene or a park supersedes it while Core Graphics is working.
+            self.discovery = Arc::new(Mutex::new(Discovery { pending: true, result: None }));
+            let discovery = Arc::downgrade(&self.discovery);
+            let requested = self.requested.clone();
+            let wake = self.wake.clone();
+            DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
+                DispatchQoS::UserInitiated,
+            ))
+            .exec_async(move || {
+                let windows = objc2::rc::autoreleasepool(|_| direct_windows(&requested));
+                if let Some(windows) = windows {
+                    let Some(discovery) = discovery.upgrade() else { return };
+                    *discovery.lock().unwrap() = Discovery {
+                        result: Some(Ok(Content::new(windows.into_iter(), false))),
+                        pending: false,
+                    };
                     wake.notify();
-                });
+                } else {
+                    request_inventory(Some((discovery, &wake)), &requested, fresh);
+                }
+            });
+        } else {
+            let mut discovery = self.discovery.lock().unwrap();
+            if !discovery.pending {
+                discovery.pending = true;
+                drop(discovery);
+                request_inventory(
+                    Some((Arc::downgrade(&self.discovery), &self.wake)),
+                    &self.requested,
+                    fresh,
+                );
             }
         }
     }
 
     pub fn pump(&mut self) -> PreviewResult<()> {
         let pump_start = Instant::now();
-        if let Some(windows) = self.direct.lock().unwrap().result.take() {
-            if self.windows.is_none() && !windows.is_empty() {
-                self.windows = Some(windows);
-                self.direct_used = true;
-                self.reconcile = true;
-            }
-        }
         let mut i = 0;
         while i < self.opening.len() {
             let result = self.opening[i].result.lock().unwrap().take();
@@ -1272,34 +1297,24 @@ impl Captures {
             });
             if requested {
                 match result {
-                    Ok(mut opened) => {
+                    Ok(opened) => {
                         // Accept identity-valid initial pixels even if zoom changed
                         // their requested quality. Reconciliation upgrades the slot.
-                        opened.slot.provisional = opening.provisional;
                         for (value, sample) in self.setup_us.iter_mut().zip(opened.setup_us) {
                             *value = (*value).max(sample);
                         }
                         self.slots.push(opened.slot);
                     }
-                    Err(error) if !opening.provisional || self.direct_used => {
+                    Err(error) => {
                         self.unavailable.insert(opening.window_id, error);
                     }
-                    Err(_) => {}
                 }
             }
             self.reconcile = true;
         }
-        self.slots.retain(|slot| {
+        for slot in &self.slots {
             let mailbox = slot.mailbox.lock().unwrap();
             if mailbox.lifecycle == Lifecycle::Failed {
-                if slot.provisional && !self.direct_used && slot.frame.is_none() {
-                    // Retry with the authoritative description after a failed
-                    // first capture. A successful preview stays cached.
-                    self.retired.0 += mailbox.sequence;
-                    self.retired.1 += mailbox.replaced;
-                    self.reconcile = true;
-                    return false;
-                }
                 self.unavailable.entry(slot.request.window_id).or_insert_with(|| {
                     match &mailbox.status {
                         SourceStatus::Failed(message) => message.clone(),
@@ -1308,8 +1323,7 @@ impl Captures {
                 });
                 self.reconcile = true;
             }
-            true
-        });
+        }
         if self.capacity_limit != 0
             && self.slots.len() + self.opening.len() < 8
             && STREAMS.load(Ordering::Acquire) < self.capacity_limit
@@ -1318,13 +1332,14 @@ impl Captures {
         }
         if let Some(result) = self.discovery.lock().unwrap().result.take() {
             let content = result.map_err(PreviewError::Capture)?;
-            let valid = |id, pid| content.contains(id, pid);
-            if std::mem::take(&mut self.direct_used) {
-                // Keep identity-validated requests in flight. Discarding
-                // them here starts a second screenshot while the first
-                // still occupies WindowServer's capture queue.
+            // Direct discovery only validates the identities sent to Core Graphics.
+            let valid = |id, pid| {
+                content.contains(id, pid)
+                    || (!content.full_inventory
+                        && !self.requested.iter().any(|p| p.window_id == id && p.process_id == pid))
+            };
+            if !content.full_inventory {
                 self.opening.retain(|s| valid(s.window_id, s.process_id));
-                self.slots.retain(|s| valid(s.request.window_id, s.request.process_id));
             }
             self.unavailable.clear();
             let cached_count = self.cached.len();
@@ -1454,7 +1469,6 @@ impl Captures {
                 };
                 let result = Arc::new(Mutex::new(None));
                 self.opening.push(Opening {
-                    provisional: self.direct_used,
                     window_id: request.window_id,
                     process_id: request.process_id,
                     result: result.clone(),
@@ -1992,17 +2006,14 @@ pub struct DesktopSurfaceFrame(pub(super) Frame);
 
 /// One asynchronous desktop-only snapshot for backgrounds whose native image URL
 /// is unavailable (for example a deleted source file or an animated wallpaper).
-/// Shares discovery and the process capture budget. No capture stream is created.
+/// Uses the process capture budget for a one-shot screenshot.
 /// Dropping the handle abandons delivery; framework completion owns its resources.
 /// The wake callback can run on a framework queue and must only schedule owner work.
 pub struct DesktopSnapshot {
     state: Arc<Mutex<DesktopState>>,
-    _discovery: Arc<Mutex<Discovery>>,
-    _wake: Arc<Wake>,
 }
 #[derive(Default)]
 struct DesktopState {
-    started: bool,
     finished: bool,
     sample: Option<Sample>,
     error: Option<String>,
@@ -2017,25 +2028,17 @@ impl DesktopSnapshot {
             return Err(PreviewError::InvalidScene);
         }
         let state = Arc::new(Mutex::new(DesktopState::default()));
-        let discovery = Arc::new(Mutex::new(Discovery::default()));
         let result = Arc::downgrade(&state);
-        let metadata = Arc::downgrade(&discovery);
         let notify = Arc::new(notify);
         let deadline_notify = notify.clone();
-        let wake = Wake::new(move || {
-            let (Some(state), Some(discovery)) = (result.upgrade(), metadata.upgrade()) else {
-                return;
-            };
-            let Some(content) = discovery.lock().unwrap().result.take() else {
-                return;
-            };
+        request_shareable_content(false, move |content| {
+            let Some(state) = result.upgrade() else { return };
             let mut result = state.lock().unwrap();
-            if result.started || result.finished {
+            if result.finished {
                 return;
             }
-            result.started = true;
-            let content = match content {
-                Ok(c) => c,
+            let shareable = match content {
+                Ok(shareable) => shareable,
                 Err(e) => {
                     result.finished = true;
                     result.error = Some(e);
@@ -2043,7 +2046,7 @@ impl DesktopSnapshot {
                     return;
                 }
             };
-            let display = unsafe { content.shareable.displays() }
+            let display = unsafe { shareable.displays() }
                 .iter()
                 .find(|d| unsafe { d.displayID() } == display_id);
             let Some(display) = display else {
@@ -2075,21 +2078,24 @@ impl DesktopSnapshot {
                 return;
             }
             drop(result);
-            let desktop = objc2_core_graphics::CGWindowLevelForKey(
-                objc2_core_graphics::CGWindowLevelKey::DesktopWindowLevelKey,
-            ) as isize;
-            let desktop_windows: Vec<_> = unsafe { content.shareable.windows() }
-                .iter()
-                .filter(|w| unsafe { w.windowLayer() } <= desktop)
-                .collect();
-            let desktop_windows = NSArray::from_retained_slice(&desktop_windows);
-            let filter = unsafe {
-                SCContentFilter::initWithDisplay_includingWindows(
-                    SCContentFilter::alloc(),
-                    &display,
-                    &desktop_windows,
-                )
+            let filter = {
+                let desktop = objc2_core_graphics::CGWindowLevelForKey(
+                    objc2_core_graphics::CGWindowLevelKey::DesktopWindowLevelKey,
+                ) as isize;
+                let desktop_windows: Vec<_> = unsafe { shareable.windows() }
+                    .iter()
+                    .filter(|w| unsafe { w.windowLayer() } <= desktop)
+                    .collect();
+                let desktop_windows = NSArray::from_retained_slice(&desktop_windows);
+                unsafe {
+                    SCContentFilter::initWithDisplay_includingWindows(
+                        SCContentFilter::alloc(),
+                        &display,
+                        &desktop_windows,
+                    )
+                }
             };
+            drop(shareable);
             unsafe {
                 filter.setIncludeMenuBar(false);
             }
@@ -2144,9 +2150,6 @@ impl DesktopSnapshot {
                 );
             }
         });
-        // Always discover afresh: only the first result is used, and a cached
-        // display may predate a display mode change.
-        request_inventory(Some((&discovery, &wake)), &[], true);
         let pending = Arc::downgrade(&state);
         let _ = DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(
             dispatch2::DispatchQoS::UserInitiated,
@@ -2162,11 +2165,7 @@ impl DesktopSnapshot {
                 }
             }
         });
-        Ok(Self {
-            state,
-            _discovery: discovery,
-            _wake: wake,
-        })
+        Ok(Self { state })
     }
 
     /// Take the snapshot once as an IOSurface suitable for Core Animation.
