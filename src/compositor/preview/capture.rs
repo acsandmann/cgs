@@ -354,6 +354,12 @@ pub(super) struct Frame {
     pub(super) received: Instant,
 }
 impl Frame {
+    fn is_bgra(&self) -> bool {
+        unsafe { self.sample.0.image_buffer() }.is_some_and(|image| {
+            CVPixelBufferGetPixelFormatType(&image) == kCVPixelFormatType_32BGRA
+        })
+    }
+
     pub fn metal_texture(
         &self,
         device: &ProtocolObject<dyn MTLDevice>,
@@ -962,8 +968,9 @@ fn retain_reusable(frame: &CachedFrame, size: Option<WarmPreviewSize>) {
         }
         cache.retain(|f| f.window_id != frame.window_id);
         let mut frame = frame.clone();
-        frame.compaction =
-            size.and_then(|size| Compaction::new(frame.frame.dimensions, frame.frame.uv, size));
+        frame.compaction = size
+            .filter(|_| frame.frame.is_bgra())
+            .and_then(|size| Compaction::new(frame.frame.dimensions, frame.frame.uv, size));
         cache.push(frame);
         let mut bytes: usize = cache.iter().map(|f| f.frame.bytes).sum();
         while bytes > REUSABLE_BYTES {
@@ -1040,6 +1047,7 @@ fn trim_frames(
 }
 
 pub(super) struct Captures {
+    surface_only: bool,
     cached: Vec<CachedFrame>,
     slots: Vec<Slot>,
     opening: Vec<Opening>,
@@ -1059,10 +1067,11 @@ pub(super) struct Captures {
     native_sizes: std::collections::HashMap<u32, (usize, usize)>,
 }
 impl Captures {
-    pub fn new(owner_wake: Arc<Wake>) -> Self {
+    pub fn new(owner_wake: Arc<Wake>, surface_only: bool) -> Self {
         let wake = Wake::new(move || owner_wake.notify());
         prepare();
         Self {
+            surface_only,
             cached: Default::default(),
             slots: Vec::with_capacity(8),
             opening: Vec::with_capacity(8),
@@ -1167,9 +1176,9 @@ impl Captures {
         // The completed discovery below prunes missing/changed-owner sources.
         REUSABLE.with(|cache| {
             for frame in cache.borrow().iter().filter(|f| {
-                self.requested
-                    .iter()
-                    .any(|p| p.window_id == f.window_id && p.process_id == f.process_id)
+                self.requested.iter().any(|p| {
+                    p.window_id == f.window_id && p.process_id == f.process_id
+                }) && (self.surface_only || f.frame.is_bgra())
             }) {
                 if !self.cached.iter().any(|f| f.window_id == frame.window_id)
                     && !self
@@ -1659,8 +1668,7 @@ impl Captures {
                 };
                 let _ = texture.set(imported);
             }
-            let bytes =
-                CVPixelBufferGetBytesPerRow(&image).saturating_mul(CVPixelBufferGetHeight(&image));
+            let bytes = surface.alloc_size();
             let (uv, native_size) = content_geometry(
                 &sample.0,
                 CVPixelBufferGetWidth(&image),
@@ -2173,6 +2181,8 @@ impl DesktopSnapshot {
         let Some(sample) = self.take_sample()? else { return Ok(None) };
         let image = unsafe { sample.0.image_buffer() }
             .ok_or_else(|| "desktop snapshot lost its pixel buffer".to_owned())?;
+        let surface = CVPixelBufferGetIOSurface(Some(&image))
+            .ok_or_else(|| "desktop snapshot lost its IOSurface".to_owned())?;
         let sequence = FRAME_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         Ok(Some(DesktopSurfaceFrame(Frame {
             texture: Rc::default(),
@@ -2180,7 +2190,7 @@ impl DesktopSnapshot {
             uv: [0., 0., 1., 1.],
             sequence,
             display_time: 0.,
-            bytes: CVPixelBufferGetBytesPerRow(&image) * CVPixelBufferGetHeight(&image),
+            bytes: surface.alloc_size(),
             dimensions: (CVPixelBufferGetWidth(&image), CVPixelBufferGetHeight(&image)),
             received: Instant::now(),
         })))

@@ -434,7 +434,8 @@ impl PreviewCompositor {
         }
         validate_bounds(bounds, scale)?;
         let owns_captures = shared.is_none();
-        let captures = shared.unwrap_or_else(|| Rc::new(RefCell::new(Captures::new(wake.clone()))));
+        let captures =
+            shared.unwrap_or_else(|| Rc::new(RefCell::new(Captures::new(wake.clone(), false))));
         let gpu = Gpu::new(wake.clone())?;
         let layer = CAMetalLayer::layer();
         layer.setDevice(Some(&gpu.device));

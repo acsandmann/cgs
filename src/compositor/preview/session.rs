@@ -45,7 +45,7 @@ impl PreviewCaptureSession {
         }
         let wake = Wake::new(wake);
         Ok(Self {
-            captures: Captures::new(wake.clone()),
+            captures: Captures::new(wake.clone(), true),
             sources: Vec::new(),
             wake,
             _owner: PhantomData,
@@ -99,8 +99,8 @@ impl PreviewCaptureSession {
         stats
     }
 
-    /// Stop capture and compact parked thumbnails asynchronously where their
-    /// existing pixels exceed the host's opening size.
+    /// Stop capture and asynchronously compact parked thumbnails to NV12 at
+    /// the host's requested opening size, bounded by the existing pixels.
     pub fn park(&mut self, sizes: impl Iterator<Item = WarmPreviewSize>) {
         self.captures.park(sizes);
         self.sources.clear();

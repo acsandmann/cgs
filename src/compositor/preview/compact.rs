@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
+use std::sync::LazyLock;
 
 use objc2_core_foundation::{CFDictionary, CFRetained, CFType};
 use objc2_core_media::{
@@ -45,11 +46,10 @@ impl Compaction {
         let scale = (needed.width.max(1) as f64 / visible[0])
             .max(needed.height.max(1) as f64 / visible[1])
             .min(1.);
-        let dimensions = crop.map(|size| (size as f64 * scale).ceil() as usize);
-        // Skip small changes so row alignment and copy cost do not erase the gain.
-        if dimensions[0] * dimensions[1] > buffer.0 * buffer.1 * 4 / 5 {
-            return None;
-        }
+        // Each NV12 chroma sample spans a 2×2 luma block. Scale the whole crop to
+        // even dimensions so its normalized texture coordinates still apply.
+        let dimensions =
+            crop.map(|size| ((size as f64 * scale).ceil() as usize).next_multiple_of(2));
         Some(Self {
             origin,
             crop,
@@ -66,9 +66,9 @@ impl Compaction {
         {
             return None;
         }
-        let destination = allocate(self.dimensions)?;
-        let bytes =
-            CVPixelBufferGetBytesPerRow(&destination) * CVPixelBufferGetHeight(&destination);
+        let destination =
+            allocate(self.dimensions, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)?;
+        let bytes = CVPixelBufferGetIOSurface(Some(&destination))?.alloc_size();
         if bytes >= original_bytes {
             return None;
         }
@@ -76,24 +76,16 @@ impl Compaction {
             let _source_lock = PixelLock::new(&source, CVPixelBufferLockFlags::ReadOnly)?;
             let _destination_lock = PixelLock::new(&destination, CVPixelBufferLockFlags::empty())?;
             let src = NonNull::new(CVPixelBufferGetBaseAddress(&source).cast::<u8>())?;
-            let dst = NonNull::new(CVPixelBufferGetBaseAddress(&destination).cast::<u8>())?;
             let src_stride = CVPixelBufferGetBytesPerRow(&source);
-            let dst_stride = CVPixelBufferGetBytesPerRow(&destination);
             // The crop is bounded by the retained BGRA sample's storage.
             let src = unsafe { src.as_ptr().add(self.origin[1] * src_stride + self.origin[0] * 4) };
-            if self.dimensions == self.crop {
-                for row in 0..self.crop[1] {
-                    unsafe {
-                        ptr::copy_nonoverlapping(
-                            src.add(row * src_stride),
-                            dst.as_ptr().add(row * dst_stride),
-                            self.crop[0] * 4,
-                        );
-                    }
-                }
-            } else {
-                let input = ImageBuffer::new(src, self.crop, src_stride);
-                let output = ImageBuffer::new(dst.as_ptr(), self.dimensions, dst_stride);
+            let mut input = ImageBuffer::new(src, self.crop, src_stride);
+            let mut scaled = Vec::<u8>::new();
+            if self.dimensions != self.crop {
+                let row_bytes = self.dimensions[0].checked_mul(4)?;
+                // vImage initializes the scratch storage before the converter reads it.
+                scaled.try_reserve_exact(row_bytes.checked_mul(self.dimensions[1])?).ok()?;
+                let output = ImageBuffer::new(scaled.as_mut_ptr(), self.dimensions, row_bytes);
                 // This scaler treats each of the four channels independently.
                 if unsafe {
                     vImageScale_ARGB8888(
@@ -106,24 +98,54 @@ impl Compaction {
                 {
                     return None;
                 }
+                input = output;
+            }
+            let luma = ImageBuffer::plane(&destination, 0)?;
+            let chroma = ImageBuffer::plane(&destination, 1)?;
+            let bgra_order = [3, 2, 1, 0];
+            if unsafe {
+                vImageConvert_ARGB8888To420Yp8_CbCr8(
+                    &input,
+                    &luma,
+                    &chroma,
+                    CONVERSION.as_ref()?,
+                    bgra_order.as_ptr(),
+                    KV_IMAGE_DO_NOT_TILE,
+                )
+            } != 0
+            {
+                return None;
             }
         }
-        source.propagate_attachments(&destination);
-        for key in unsafe {
+        // Window captures use sRGB. Core Video also applies these tags to the
+        // IOSurface so Core Animation can interpret its planes directly.
+        for (key, value) in unsafe {
             [
-                kCVImageBufferCleanApertureKey,
-                kCVImageBufferPreferredCleanApertureKey,
-                kCVImageBufferDisplayDimensionsKey,
-                kCVImageBufferPixelAspectRatioKey,
+                (
+                    kCVImageBufferColorPrimariesKey,
+                    kCVImageBufferColorPrimaries_ITU_R_709_2,
+                ),
+                (
+                    kCVImageBufferTransferFunctionKey,
+                    kCVImageBufferTransferFunction_sRGB,
+                ),
+                (
+                    kCVImageBufferYCbCrMatrixKey,
+                    kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                ),
+                (
+                    kCVImageBufferChromaLocationTopFieldKey,
+                    kCVImageBufferChromaLocation_Center,
+                ),
             ]
         } {
-            destination.remove_attachment(key);
+            unsafe { destination.set_attachment(key, value, CVAttachmentMode::ShouldPropagate) };
         }
         Some((wrap(&destination)?, bytes))
     }
 }
 
-fn allocate([width, height]: [usize; 2]) -> Option<CFRetained<CVPixelBuffer>> {
+fn allocate([width, height]: [usize; 2], format: u32) -> Option<CFRetained<CVPixelBuffer>> {
     let properties = CFDictionary::<CFType, CFType>::empty();
     let attributes =
         CFDictionary::from_slices(&[unsafe { kCVPixelBufferIOSurfacePropertiesKey }], &[
@@ -135,7 +157,7 @@ fn allocate([width, height]: [usize; 2]) -> Option<CFRetained<CVPixelBuffer>> {
             None,
             width,
             height,
-            kCVPixelFormatType_32BGRA,
+            format,
             Some(attributes.as_opaque()),
             NonNull::from(&mut buffer),
         )
@@ -143,9 +165,7 @@ fn allocate([width, height]: [usize; 2]) -> Option<CFRetained<CVPixelBuffer>> {
     if status != kCVReturnSuccess {
         return None;
     }
-    let buffer = unsafe { CFRetained::from_raw(NonNull::new(buffer)?) };
-    CVPixelBufferGetIOSurface(Some(&buffer))?;
-    Some(buffer)
+    Some(unsafe { CFRetained::from_raw(NonNull::new(buffer)?) })
 }
 
 fn wrap(image: &CVPixelBuffer) -> Option<Sample> {
@@ -206,13 +226,66 @@ impl ImageBuffer {
             row_bytes,
         }
     }
+
+    fn plane(buffer: &CVPixelBuffer, index: usize) -> Option<Self> {
+        let data = NonNull::new(CVPixelBufferGetBaseAddressOfPlane(buffer, index).cast::<u8>())?;
+        let width = CVPixelBufferGetWidthOfPlane(buffer, index);
+        let height = CVPixelBufferGetHeightOfPlane(buffer, index);
+        Some(Self::new(
+            data.as_ptr(),
+            [width, height],
+            CVPixelBufferGetBytesPerRowOfPlane(buffer, index),
+        ))
+    }
 }
 
+// vImage's opaque conversion type and full-range values from vImage_Types.h.
+#[repr(C, align(16))]
+struct Conversion([u8; 128]);
+
+const KV_IMAGE_ARGB8888: u32 = 0;
+const KV_IMAGE_420YP8_CBCR8: u32 = 4;
 const KV_IMAGE_DO_NOT_TILE: u32 = 1 << 4;
 const KV_IMAGE_HIGH_QUALITY_RESAMPLING: u32 = 1 << 5;
 
+static CONVERSION: LazyLock<Option<Conversion>> = LazyLock::new(|| {
+    let mut conversion = Conversion([0; 128]);
+    let full_range = [0, 128, 255, 255, 255, 0, 255, 1];
+    let status = unsafe {
+        vImageConvert_ARGBToYpCbCr_GenerateConversion(
+            kvImage_ARGBToYpCbCrMatrix_ITU_R_709_2,
+            &full_range,
+            &mut conversion,
+            KV_IMAGE_ARGB8888,
+            KV_IMAGE_420YP8_CBCR8,
+            0,
+        )
+    };
+    (status == 0).then_some(conversion)
+});
+
 #[link(name = "Accelerate", kind = "framework")]
 unsafe extern "C" {
+    static kvImage_ARGBToYpCbCrMatrix_ITU_R_709_2: *const c_void;
+
+    fn vImageConvert_ARGBToYpCbCr_GenerateConversion(
+        matrix: *const c_void,
+        pixel_range: *const [i32; 8],
+        conversion: *mut Conversion,
+        source_type: u32,
+        destination_type: u32,
+        flags: u32,
+    ) -> isize;
+
+    fn vImageConvert_ARGB8888To420Yp8_CbCr8(
+        source: *const ImageBuffer,
+        luma: *const ImageBuffer,
+        chroma: *const ImageBuffer,
+        conversion: *const Conversion,
+        permutation: *const u8,
+        flags: u32,
+    ) -> isize;
+
     fn vImageScale_ARGB8888(
         source: *const ImageBuffer,
         destination: *const ImageBuffer,
@@ -227,8 +300,8 @@ mod tests {
 
     #[test]
     fn compaction_keeps_the_visible_pixels_in_a_smaller_surface() {
-        let buffer = allocate([512, 256]).unwrap();
-        let bytes = CVPixelBufferGetBytesPerRow(&buffer) * CVPixelBufferGetHeight(&buffer);
+        let buffer = allocate([512, 256], kCVPixelFormatType_32BGRA).unwrap();
+        let bytes = CVPixelBufferGetIOSurface(Some(&buffer)).unwrap().alloc_size();
         {
             let _lock = PixelLock::new(&buffer, CVPixelBufferLockFlags::empty()).unwrap();
             let base = CVPixelBufferGetBaseAddress(&buffer).cast::<u8>();
@@ -248,31 +321,64 @@ mod tests {
         }
         let source = wrap(&buffer).unwrap();
 
-        for (needed, expected_width, expected_height, expected_pixels) in
-            [(256, 258, 256, 256.), (128, 129, 128, 128.)]
-        {
-            let plan = Compaction::new((512, 256), [0.25, 0., 0.5, 1.], WarmPreviewSize {
+        for (uv, needed, expected_dimensions, expected_uv) in [
+            ([0., 0., 1., 1.], [512, 256], [512, 256], [0., 0., 1., 1.]),
+            ([0.25, 0., 0.5, 1.], [256, 256], [258, 256], [
+                1. / 258.,
+                0.,
+                256. / 258.,
+                1.,
+            ]),
+            ([0.25, 0., 0.5, 1.], [128, 128], [130, 128], [
+                1. / 258.,
+                0.,
+                256. / 258.,
+                1.,
+            ]),
+        ] {
+            let plan = Compaction::new((512, 256), uv, WarmPreviewSize {
                 window_id: 1,
                 process_id: 1,
-                width: needed,
-                height: needed,
+                width: needed[0],
+                height: needed[1],
             })
             .unwrap();
             let (sample, compacted_bytes) = plan.copy(&source, bytes).unwrap();
             let image = unsafe { sample.0.image_buffer() }.unwrap();
-            assert!(CVPixelBufferGetIOSurface(Some(&image)).is_some());
-            assert!(compacted_bytes < bytes);
-            assert_eq!(CVPixelBufferGetWidth(&image), expected_width);
-            assert_eq!(CVPixelBufferGetHeight(&image), expected_height);
-            assert!((plan.uv[2] * expected_width as f32 - expected_pixels).abs() < 0.001);
-            assert!((plan.uv[0] * expected_width as f32 - expected_pixels / 256.).abs() < 0.001);
+            assert_eq!(
+                CVPixelBufferGetPixelFormatType(&image),
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            );
+            assert_eq!(CVPixelBufferGetPlaneCount(&image), 2);
+            assert_eq!(
+                compacted_bytes,
+                CVPixelBufferGetIOSurface(Some(&image)).unwrap().alloc_size()
+            );
+            assert!(compacted_bytes <= bytes / 2);
+            assert_eq!(
+                [
+                    CVPixelBufferGetWidth(&image),
+                    CVPixelBufferGetHeight(&image)
+                ],
+                expected_dimensions
+            );
+            assert_eq!(plan.uv, expected_uv);
             let _lock = PixelLock::new(&image, CVPixelBufferLockFlags::ReadOnly).unwrap();
-            let base = CVPixelBufferGetBaseAddress(&image).cast::<u8>();
-            let center =
-                expected_height / 2 * CVPixelBufferGetBytesPerRow(&image) + expected_width / 2 * 4;
-            assert_eq!(unsafe { std::slice::from_raw_parts(base.add(center), 4) }, [
-                30, 100, 200, 255
-            ]);
+            let luma = ImageBuffer::plane(&image, 0).unwrap();
+            let chroma = ImageBuffer::plane(&image, 1).unwrap();
+            let y = unsafe {
+                *luma.data.cast::<u8>().add(luma.height / 2 * luma.row_bytes + luma.width / 2)
+            };
+            let cbcr = unsafe {
+                chroma
+                    .data
+                    .cast::<u8>()
+                    .add(chroma.height / 2 * chroma.row_bytes + chroma.width / 2 * 2)
+            };
+            // Full-range BT.709 for the source RGB value (200, 100, 30).
+            assert!(y.abs_diff(116) <= 1);
+            assert!(unsafe { *cbcr }.abs_diff(82) <= 1);
+            assert!(unsafe { *cbcr.add(1) }.abs_diff(181) <= 1);
         }
     }
 }
