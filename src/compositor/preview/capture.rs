@@ -948,6 +948,7 @@ struct CachedFrame {
 // cache independently of the bounded 128 MiB open-session cache.
 thread_local! {
     static COMPACTING: Cell<bool> = const { Cell::new(false) };
+    static RELIEVE_AFTER_COMPACTION: Cell<bool> = const { Cell::new(false) };
     static REUSABLE: std::cell::RefCell<Vec<CachedFrame>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 const REUSABLE_BYTES: usize = 32 * 1024 * 1024;
@@ -978,6 +979,15 @@ fn retain_reusable(frame: &CachedFrame, size: Option<WarmPreviewSize>) {
         }
     });
 }
+unsafe extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+}
+
+pub(super) fn relieve_memory_after_parking() {
+    RELIEVE_AFTER_COMPACTION.set(true);
+    compact_reusable();
+}
+
 fn compact_reusable() {
     if COMPACTING.get() {
         return;
@@ -988,6 +998,22 @@ fn compact_reusable() {
         })
     });
     let Some((plan, sequence, sample, bytes)) = next else {
+        if RELIEVE_AFTER_COMPACTION.get() {
+            // Let the owner finish teardown and drain autoreleased objects before
+            // scanning the malloc zones off the UI thread.
+            DispatchQueue::main().exec_async(|| {
+                if !COMPACTING.get() && RELIEVE_AFTER_COMPACTION.replace(false) {
+                    DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
+                        DispatchQoS::Background,
+                    ))
+                    .exec_async(|| {
+                        // NULL scans all zones and a zero goal asks for maximal relief.
+                        let bytes = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+                        tracing::debug!(bytes, "Relieved malloc pressure after parking previews");
+                    });
+                }
+            });
+        }
         return;
     };
     COMPACTING.set(true);

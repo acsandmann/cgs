@@ -106,6 +106,12 @@ impl PreviewCaptureSession {
         self.sources.clear();
     }
 
+    /// Request process-wide malloc pressure relief after parked thumbnails finish compacting.
+    /// Make one request after parking all displays and releasing their presentation layers.
+    pub fn relieve_memory_after_parking(_mtm: MainThreadMarker) {
+        super::capture::relieve_memory_after_parking();
+    }
+
     pub fn clear(&mut self) {
         self.captures.clear();
         self.sources.clear();
