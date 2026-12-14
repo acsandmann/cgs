@@ -1,7 +1,7 @@
 //! A non-activating AppKit host for CGS's native mode selector.
 use std::{rc::Rc, sync::mpsc::Sender};
 
-use cgs::{
+use cgs::ui::{
     CGPoint, CGRect, CGSize, Insets, Ui, layout::VStack, tabs::TabSelector, view::NativeView,
 };
 use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained};

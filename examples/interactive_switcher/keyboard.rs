@@ -11,7 +11,7 @@ use std::{
 };
 
 use super::Input;
-use cgs::compositor::switcher::SwitcherCommand;
+use cgs::switcher::SwitcherCommand;
 
 type Ref = *mut c_void;
 type Callback = unsafe extern "C" fn(Ref, u32, Ref, Ref) -> Ref;

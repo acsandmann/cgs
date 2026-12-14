@@ -158,7 +158,7 @@ but no guest is provisioned. No host permission or display topology was changed.
 ## Reproduce
 
 ```sh
-cargo build --release --example metal_preview
+cargo build --release --features screencapture --example metal_preview
 python3 benchmarks/metal_preview.py --binary target/release/examples/metal_preview --attached --out /tmp/metal-trials
 # Isolate the three-second measurement from later lifecycle assertions:
 target/release/examples/metal_preview --self-test 3 20 --attached --measure-only
@@ -167,7 +167,7 @@ target/release/examples/metal_preview --self-test 3 5 --attached --scroll-probe 
 uv run --with pillow python benchmarks/check_scroll.py /tmp/metal-scroll
 target/release/examples/metal_preview --self-test 2 5 --canvas-probe /tmp/metal-canvases
 uv run --with pillow python benchmarks/check_scroll.py /tmp/metal-canvases --canvases
-cargo test --lib
+cargo test --features screencapture --lib
 ```
 
 Future work should measure the rebuilt Rift event path itself (HID timestamp to

@@ -1,4 +1,4 @@
-//! A real window switcher. Run `cargo run --release --example interactive_switcher`.
+//! A real window switcher. Run `cargo run --release --features switcher,ui --example interactive_switcher`.
 //! Option-Space opens; arrows/Tab select, L changes layout, Return commits, Escape cancels.
 //! Four-finger horizontal swipe opens/scrubs; lifting commits. See readme.md for permissions.
 #[path = "interactive_switcher/accessibility.rs"]
@@ -9,7 +9,7 @@ mod hud;
 mod keyboard;
 
 use cgs::CGPoint;
-use cgs::compositor::switcher::{
+use cgs::switcher::{
     SwitcherCache, SwitcherCommand, SwitcherItem, SwitcherLayout, SwitcherOutcome, WindowSwitcher,
 };
 use multitouch::{
@@ -494,7 +494,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
-    let _ = cgs::compositor::preview::PreviewCompositor::prepare();
+    let _ = cgs::screencapture::preview::PreviewCompositor::prepare();
     if !accessibility::trusted(true) {
         return Err("Grant Accessibility permission in System Settings > Privacy & Security, then run again".into());
     }
@@ -502,7 +502,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.input_receiver = Some(Rc::new(rx));
-        state.hud = Some(hud::ModeHud::new(&cgs::Ui::new(mtm), tx.clone()));
+        state.hud = Some(hud::ModeHud::new(&cgs::ui::Ui::new(mtm), tx.clone()));
     });
     let active = Arc::new(AtomicBool::new(false));
     let _keyboard = keyboard::Keyboard::new(tx.clone(), active.clone())?;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run real native capture/render/lifecycle workloads; no synthetic timing mocks.
-Build: cargo build --release --example metal_preview
+Build: cargo build --release --features screencapture --example metal_preview
 Run: python3 benchmarks/metal_preview.py --binary ../target/release/examples/metal_preview --out /tmp/cgs-bench
 The fixture animates CGS source windows. CPU/RSS include those fixtures, not only the compositor.
 Ten/twenty-window scenes intentionally exercise admission: eight independently live sources,

@@ -1,12 +1,12 @@
 //! Drive the window switcher over the current on-screen windows and screenshot each step.
-//! cargo run --release --example switcher -- OUT_DIR [SCRIPT]
+//! cargo run --release --features switcher --example switcher -- OUT_DIR [SCRIPT]
 //! SCRIPT is comma separated: `n` next, `p` previous, `l` next layout, `w<ms>` wait,
 //! `s` screenshot, `c` commit, `d` dismiss, `f<ms>` screenshot burst every 1/60 s for ms.
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cgs::compositor::switcher::{SwitcherCommand, SwitcherItem, SwitcherLayout, WindowSwitcher};
+use cgs::switcher::{SwitcherCommand, SwitcherItem, SwitcherLayout, WindowSwitcher};
 use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
 use objc2_foundation::{NSDate, NSRunLoop};
 use objc2_screen_capture_kit::SCShareableContent;

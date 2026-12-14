@@ -1,23 +1,23 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use cgs::app::Application;
-use cgs::collection::{Outline, OutlineItem, SettingsList, Table};
-use cgs::controls::{
+use cgs::ui::app::Application;
+use cgs::ui::collection::{Outline, OutlineItem, SettingsList, Table};
+use cgs::ui::controls::{
     AddRemoveControl, Button, InfoButton, LayoutPreview, NumberField, Popup, SegmentedControl,
     Switch, ThumbnailPicker,
 };
-use cgs::drawing::{Canvas, LayerHost, VisualEffect};
-use cgs::input::{KeyRecorder, Modifiers, SearchField, TextField};
-use cgs::layout::VStack;
-use cgs::menu::{Menu, MenuItem, StatusItem};
-use cgs::navigation::{HeaderControls, NavigationSplitView, Sidebar, SidebarItem};
-use cgs::settings::{Section, SettingsPage, SettingsRow, SettingsWindow, SwitchRow};
-use cgs::tabs::{TabBar, TabBarAction, TabBarEdge, TabBarItem};
-use cgs::text::Label;
-use cgs::view::{GlassEffectView, NativeView, PageHost};
-use cgs::window::{Popover, Sheet, ViewController, Window, WindowRef};
-use cgs::{CGPoint, CGRect, CGSize, MainThreadMarker, Ui, Weak};
+use cgs::ui::drawing::{Canvas, LayerHost, VisualEffect};
+use cgs::ui::input::{KeyRecorder, Modifiers, SearchField, TextField};
+use cgs::ui::layout::VStack;
+use cgs::ui::menu::{Menu, MenuItem, StatusItem};
+use cgs::ui::navigation::{HeaderControls, NavigationSplitView, Sidebar, SidebarItem};
+use cgs::ui::settings::{Section, SettingsPage, SettingsRow, SettingsWindow, SwitchRow};
+use cgs::ui::tabs::{TabBar, TabBarAction, TabBarEdge, TabBarItem};
+use cgs::ui::text::Label;
+use cgs::ui::view::{GlassEffectView, NativeView, PageHost};
+use cgs::ui::window::{Popover, Sheet, ViewController, Window, WindowRef};
+use cgs::ui::{CGPoint, CGRect, CGSize, MainThreadMarker, Ui, Weak};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send};
@@ -136,18 +136,18 @@ fn numeric_fields_reject_invalid_commits(ui: &Ui) {
     stepper.setDoubleValue(1.0);
     action(&stepper);
     assert_eq!(number.get_value(), Some(10.0));
-    cgs::view::NativeControl::set_enabled(&number, false);
+    cgs::ui::view::NativeControl::set_enabled(&number, false);
     assert!(!stepper.isEnabled());
     let count = values.borrow().len();
     stepper.setDoubleValue(-1.0);
     action(&stepper);
     assert_eq!(values.borrow().len(), count, "disabled inputs cannot be stepped");
-    cgs::view::NativeControl::set_enabled(&number, true);
+    cgs::ui::view::NativeControl::set_enabled(&number, true);
     assert!(stepper.isEnabled());
-    let slider = Rc::new(cgs::controls::Slider::new(ui).range(1.0, 10.0));
+    let slider = Rc::new(cgs::ui::controls::Slider::new(ui).range(1.0, 10.0));
     let slider_field = Rc::new(NumberField::new(ui).value(10.0));
     slider_field.width(64.0);
-    let slider_row = cgs::controls::NumberSlider::new(ui, slider, slider_field.clone());
+    let slider_row = cgs::ui::controls::NumberSlider::new(ui, slider, slider_field.clone());
     let stepper = find::<objc2_app_kit::NSStepper>(slider_field.ns_view()).unwrap();
     assert!(stepper.isHidden(), "a slider replaces the numeric stepper");
     let host = Window::new(ui).content(slider_row);

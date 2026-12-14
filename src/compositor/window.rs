@@ -416,10 +416,10 @@ impl Drop for CgsWindow {
         if !self.owned {
             return;
         }
-        unsafe {
-            if let Err(err) = cg_ok(SLSReleaseWindow(self.connection, self.id)) {
-                tracing::warn!(error=?err, id=self.id, "failed to release CGS window");
-            }
+        let _result = unsafe { SLSReleaseWindow(self.connection, self.id) };
+        #[cfg(feature = "tracing")]
+        if let Err(err) = cg_ok(_result) {
+            tracing::warn!(error=?err, id=self.id, "failed to release CGS window");
         }
     }
 }

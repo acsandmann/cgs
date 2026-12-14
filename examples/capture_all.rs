@@ -1,10 +1,10 @@
 //! Capture first-frame latency for every normal application window. No titles logged.
-//! cargo run --release --example capture_all -- [thumbnail|native] [CONCURRENCY] [TIMEOUT_SECONDS] [WINDOW_IDS_FILE] [FOREGROUND_COUNT] [reuse|warm] [capture-only]
+//! cargo run --release --features screencapture --example capture_all -- [thumbnail|native] [CONCURRENCY] [TIMEOUT_SECONDS] [WINDOW_IDS_FILE] [FOREGROUND_COUNT] [reuse|warm] [capture-only]
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cgs::compositor::preview::{
+use cgs::screencapture::preview::{
     CaptureMode, CaptureResolution, Preview, PreviewCompositor, PreviewSource,
 };
 use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
@@ -98,7 +98,7 @@ fn set_workload(
     compositor: &mut PreviewCompositor,
     scene: &[Preview],
     capture_only: bool,
-) -> Result<(), cgs::compositor::preview::PreviewError> {
+) -> Result<(), cgs::screencapture::preview::PreviewError> {
     if !capture_only {
         return compositor.set_scene(scene);
     }

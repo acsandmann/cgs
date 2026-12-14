@@ -1,4 +1,4 @@
-//! Native preview: `cargo run --example tab_bar -- --embedded --light`.
+//! Native preview: `cargo run --features ui --example tab_bar -- --embedded --light`.
 //! Compare --dark, --many, --clear and --bright / --dim / --colorful backgrounds;
 //! --embedded --wallpaper=PATH previews the strip over busy imagery.
 //! --vertical lays tabs top to bottom (--length=N sets its height, --right reads downward); --thickness=N changes
@@ -13,14 +13,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use cgs::app::Application;
-use cgs::controls::Button;
-use cgs::layout::{HStack, VStack};
-use cgs::tabs::{TabBar, TabBarAction, TabBarEdge, TabBarItem};
-use cgs::text::Label;
-use cgs::view::NativeView;
-use cgs::window::Window;
-use cgs::{CGPoint, CGRect, CGSize, MainThreadMarker, Ui};
+use cgs::ui::app::Application;
+use cgs::ui::controls::Button;
+use cgs::ui::layout::{HStack, VStack};
+use cgs::ui::tabs::{TabBar, TabBarAction, TabBarEdge, TabBarItem};
+use cgs::ui::text::Label;
+use cgs::ui::view::NativeView;
+use cgs::ui::window::Window;
+use cgs::ui::{CGPoint, CGRect, CGSize, MainThreadMarker, Ui};
 use objc2::{AnyThread, Message};
 use objc2_app_kit::{NSAppearanceCustomization, NSApplicationActivationPolicy};
 fn main() {

@@ -1,8 +1,13 @@
 use std::ffi::{c_int, c_void};
 use std::sync::LazyLock;
 
-use objc2_core_foundation::{CFString, CFType, CGPoint, CGRect};
-use objc2_core_graphics::{CGColorSpace, CGContext, CGError};
+use objc2_core_foundation::{CFString, CFType, CGRect};
+use objc2_core_graphics::{CGContext, CGError};
+#[cfg(feature = "compositor")]
+use objc2_core_foundation::CGPoint;
+#[cfg(feature = "compositor")]
+use objc2_core_graphics::CGColorSpace;
+
 #[allow(non_camel_case_types)]
 pub type cid_t = i32;
 pub static G_CONNECTION: LazyLock<cid_t> = LazyLock::new(|| unsafe { SLSMainConnectionID() });
@@ -58,6 +63,17 @@ unsafe extern "C" {
     pub fn CGRegionCreateEmptyRegion() -> *mut CFType;
     pub fn SLWindowContextCreate(cid: cid_t, wid: u32, options: *mut CFType) -> *mut CGContext;
 
+    pub fn SLSSetWindowProperty(
+        cid: cid_t,
+        wid: u32,
+        property: *mut CFString,
+        value: *mut CFType,
+    ) -> CGError;
+    pub fn SLSFlushWindowContentRegion(cid: cid_t, wid: u32, dirty: *mut c_void) -> CGError;
+}
+
+#[cfg(feature = "compositor")]
+unsafe extern "C" {
     pub fn SLSAddSurface(cid: cid_t, wid: u32, out_sid: *mut u32) -> CGError;
     pub fn SLSRemoveSurface(cid: cid_t, wid: u32, sid: u32) -> CGError;
     pub fn SLSBindSurface(
@@ -114,11 +130,4 @@ unsafe extern "C" {
         order: c_int,
         relative_to: u32,
     );
-    pub fn SLSSetWindowProperty(
-        cid: cid_t,
-        wid: u32,
-        property: *mut CFString,
-        value: *mut CFType,
-    ) -> CGError;
-    pub fn SLSFlushWindowContentRegion(cid: cid_t, wid: u32, dirty: *mut c_void) -> CGError;
 }

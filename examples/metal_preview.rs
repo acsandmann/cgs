@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
-use cgs::compositor::preview::{
+use cgs::screencapture::preview::{
     CaptureMode, CaptureResolution, Easing, Preview, PreviewCompositor, Transition,
 };
 use cgs::{CGPoint, CGRect, CGSize};
@@ -15,7 +15,7 @@ thread_local! { static COMPOSITOR: RefCell<Option<PreviewCompositor>> = const { 
 thread_local! { static CAMERA_MOTION: RefCell<Option<(Instant,f64)>> = const { RefCell::new(None) }; }
 thread_local! { static CAMERA_COST: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) }; }
 thread_local! { static CANVASES: RefCell<Vec<PreviewCompositor>> = const { RefCell::new(Vec::new()) }; }
-thread_local! { static LAYERS: RefCell<Vec<(u32, cgs::compositor::preview::PreviewLayer)>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static LAYERS: RefCell<Vec<(u32, cgs::screencapture::preview::PreviewLayer)>> = const { RefCell::new(Vec::new()) }; }
 fn render() {
     // A shared canvas must drive capture and pacing without rendering the source owner.
     if CANVASES.with(|c| c.borrow().is_empty()) {
@@ -27,7 +27,7 @@ fn render() {
                         if c.has_display_update() {
                             let scale = 0.65 + 0.25 * (t * 2.8).sin();
                             let before = Instant::now();
-                            c.set_camera(cgs::compositor::preview::PreviewCamera {
+                            c.set_camera(cgs::screencapture::preview::PreviewCamera {
                                 scale: scale as f32,
                                 translation: [
                                     (80. * (t * 2.).sin()) as f32,
@@ -250,7 +250,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let mut source = cgs::compositor::preview::PreviewSource::from(p);
+                let mut source = cgs::screencapture::preview::PreviewSource::from(p);
                 source.frame_interval =
                     std::time::Duration::from_secs_f64(1. / if i == 0 { 60. } else { 30. });
                 source
@@ -384,8 +384,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 matches!(
                     compositor(|c| c.source_status(p.window_id)),
                     Some(
-                        cgs::compositor::preview::SourceStatus::Complete { .. }
-                            | cgs::compositor::preview::SourceStatus::Idle { .. }
+                        cgs::screencapture::preview::SourceStatus::Complete { .. }
+                            | cgs::screencapture::preview::SourceStatus::Idle { .. }
                     )
                 ),
                 "source never became usable"
@@ -464,7 +464,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
         // Visual-only updates preserve a paused capture and last-valid pixels.
         let policies: Vec<_> =
-            snapshot.iter().map(cgs::compositor::preview::PreviewSource::from).collect();
+            snapshot.iter().map(cgs::screencapture::preview::PreviewSource::from).collect();
         compositor(|c| c.set_sources(&policies))?;
         let before_policy = compositor(|c| c.stats().submitted_frames);
         let mut priority = policies[0];
@@ -502,7 +502,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             "visual edit resumed capture"
         );
         compositor(|c| {
-            c.set_camera(cgs::compositor::preview::PreviewCamera {
+            c.set_camera(cgs::screencapture::preview::PreviewCamera {
                 scale: 0.9,
                 translation: [4., 8.],
             })
@@ -513,7 +513,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             0,
             "camera edit resumed capture"
         );
-        compositor(|c| c.set_camera(cgs::compositor::preview::PreviewCamera::default()))?;
+        compositor(|c| c.set_camera(cgs::screencapture::preview::PreviewCamera::default()))?;
         compositor(|c| c.set_scene(&scene))?;
         run_for(0.5);
         assert!(
@@ -538,8 +538,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         assert!(matches!(
             compositor(|c| c.source_status(scene[0].window_id)),
             Some(
-                cgs::compositor::preview::SourceStatus::Complete { .. }
-                    | cgs::compositor::preview::SourceStatus::Idle { .. }
+                cgs::screencapture::preview::SourceStatus::Complete { .. }
+                    | cgs::screencapture::preview::SourceStatus::Idle { .. }
             )
         ));
         // Destroy a captured source while commands may still reference it.
@@ -550,9 +550,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         assert!(matches!(
             compositor(|c| c.source_status(scene[0].window_id)),
             Some(
-                cgs::compositor::preview::SourceStatus::Failed(_)
-                    | cgs::compositor::preview::SourceStatus::Stopped
-                    | cgs::compositor::preview::SourceStatus::Blank
+                cgs::screencapture::preview::SourceStatus::Failed(_)
+                    | cgs::screencapture::preview::SourceStatus::Stopped
+                    | cgs::screencapture::preview::SourceStatus::Blank
             )
         ));
         compositor(|c| c.hide())?;
@@ -642,7 +642,7 @@ fn canvas_probe(
     let policies: Vec<_> = scene
         .iter()
         .map(|p| {
-            let mut source = cgs::compositor::preview::PreviewSource::from(p);
+            let mut source = cgs::screencapture::preview::PreviewSource::from(p);
             if direct {
                 source.mode = CaptureMode::Snapshot;
                 source.frame_interval = std::time::Duration::from_millis(200);
@@ -728,7 +728,7 @@ fn canvas_probe(
     {
         let _tx = cgs::compositor::LayerTransaction::disabled().flush_on_commit();
         CANVASES.with(|s| {
-            s.borrow_mut()[0].set_camera(cgs::compositor::preview::PreviewCamera {
+            s.borrow_mut()[0].set_camera(cgs::screencapture::preview::PreviewCamera {
                 scale: 0.5,
                 translation: [40., 20.],
             })
@@ -745,7 +745,7 @@ fn canvas_probe(
     {
         let _tx = cgs::compositor::LayerTransaction::disabled().flush_on_commit();
         CANVASES.with(|s| {
-            s.borrow_mut()[0].set_camera(cgs::compositor::preview::PreviewCamera::default())
+            s.borrow_mut()[0].set_camera(cgs::screencapture::preview::PreviewCamera::default())
         })?;
     }
     screenshot("camera-reversed.png");
@@ -779,7 +779,7 @@ fn surface_probe(
     LAYERS.with(|layers| {
         let mut layers = layers.borrow_mut();
         for (i, p) in scene.iter().enumerate() {
-            let layer = cgs::compositor::preview::PreviewLayer::new();
+            let layer = cgs::screencapture::preview::PreviewLayer::new();
             layer.layer().setFrame(frame(60. + i as f64 * 260., 100., 240., 160.));
             layer.layer().setCornerRadius(12.);
             layer.layer().setMasksToBounds(true);

@@ -31,5 +31,8 @@ jobs:
       - name: Install nextest
         uses: taiki-e/install-action@nextest
 
+      - name: Check isolated features without dev dependencies
+        run: scripts/check-features.sh
+
       - name: Run tests
-        run: cargo nextest run --all-targets
+        run: cargo nextest run --all-targets --all-features
