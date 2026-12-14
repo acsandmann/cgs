@@ -1,6 +1,7 @@
 //! Native AppKit views, controls, windows, menus and settings.
 
 mod bridge;
+mod motion;
 
 pub mod app;
 pub mod collection;

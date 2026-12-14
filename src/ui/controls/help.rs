@@ -1,7 +1,7 @@
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 
 use objc2::rc::{Retained, Weak};
-use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::{NSRectEdge, NSString};
 
@@ -13,7 +13,6 @@ use crate::ui::{Insets, Ui};
 
 struct HelpState {
     text: String,
-    tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     popover: OnceCell<Popover>,
 }
 define_class!(
@@ -23,42 +22,29 @@ define_class!(
     #[ivars = HelpState]
     struct HelpButton;
     impl HelpButton {
-        #[unsafe(method(updateTrackingAreas))]
-        fn update_tracking(&self) {
-            unsafe { let _: () = msg_send![super(self), updateTrackingAreas]; }
-            // InVisibleRect follows geometry without recreating the area.
-            if self.window().is_none() || self.ivars().tracking.borrow().is_some() { return; }
-            let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(
-                NSTrackingArea::alloc(), crate::ui::CGRect::ZERO,
-                NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveInKeyWindow | NSTrackingAreaOptions::InVisibleRect,
-                Some(self), None,
-            ) };
-            self.addTrackingArea(&area);
-            *self.ivars().tracking.borrow_mut() = Some(area);
-        }
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _event: &NSEvent) {
-            self.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+            if !self.isEnabled() { return; }
+            self.setContentTintColor(Some(&NSColor::controlAccentColor()));
             self.show_help();
         }
         #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) {
-            self.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
+        fn mouse_exited(&self, _event: &NSEvent) { self.close_help(); }
+        #[unsafe(method(viewDidHide))]
+        fn hidden(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidHide]; }
             self.close_help();
         }
         #[unsafe(method(viewWillMoveToWindow:))]
         fn move_to_window(&self, window: Option<&NSWindow>) {
-            self.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
             self.close_help();
-            if window.is_none() {
-                if let Some(area) = self.ivars().tracking.borrow_mut().take() { self.removeTrackingArea(&area); }
-            }
             unsafe { let _: () = msg_send![super(self), viewWillMoveToWindow: window]; }
         }
     }
 );
 impl HelpButton {
     fn close_help(&self) {
+        self.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
         if let Some(popover) = self.ivars().popover.get() {
             popover.close();
         }
@@ -106,10 +92,10 @@ impl InfoButton {
     pub fn new(ui: &Ui, title: &str, text: &str) -> Self {
         let this = HelpButton::alloc(ui.mtm()).set_ivars(HelpState {
             text: text.to_owned(),
-            tracking: RefCell::new(None),
             popover: OnceCell::new(),
         });
         let native: Retained<HelpButton> = unsafe { msg_send![super(this), init] };
+        crate::ui::view::track_hover(&native);
         native.setTitle(&NSString::from_str(""));
         native.setBordered(false);
         native.setButtonType(NSButtonType::MomentaryPushIn);
@@ -138,9 +124,6 @@ impl NativeView for InfoButton {
 impl Drop for InfoButton {
     fn drop(&mut self) {
         self.native.close_help();
-        if let Some(area) = self.native.ivars().tracking.borrow_mut().take() {
-            self.native.removeTrackingArea(&area);
-        }
         unsafe {
             self.native.setTarget(None);
             self.native.setAction(None);

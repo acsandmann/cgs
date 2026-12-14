@@ -209,24 +209,30 @@ define_class!(
     }
 );
 
+struct CardSurface {
+    edges: Cell<u8>,
+    fill: fn() -> Retained<NSColor>,
+}
+
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "CgsSettingsCardView"]
-    #[ivars = Cell<u8>]
+    #[ivars = CardSurface]
     struct SettingsCardView;
     impl SettingsCardView {
         #[unsafe(method(drawRect:))]
         fn draw(&self, _: crate::ui::CGRect) {
             use objc2::DefinedClass;
             let bounds = self.bounds();
+            let radius = super::Metrics::CARD_RADIUS;
             let mut shape = bounds;
-            if self.ivars().get() & 1 == 0 { shape.size.height += 10.0; }
-            if self.ivars().get() & 2 == 0 { shape.origin.y -= 10.0; shape.size.height += 10.0; }
+            if self.ivars().edges.get() & 1 == 0 { shape.size.height += radius; }
+            if self.ivars().edges.get() & 2 == 0 { shape.origin.y -= radius; shape.size.height += radius; }
             NSGraphicsContext::saveGraphicsState_class();
             NSBezierPath::bezierPathWithRect(bounds).addClip();
-            NSColor::quaternarySystemFillColor().setFill();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, 10.0, 10.0).fill();
+            (self.ivars().fill)().setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, radius, radius).fill();
             NSGraphicsContext::restoreGraphicsState_class();
         }
         #[unsafe(method(setFrameSize:))]
@@ -246,7 +252,7 @@ define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "CgsSettingsColorView"]
-    #[ivars = u8]
+    #[ivars = fn() -> Retained<NSColor>]
     struct SettingsColorView;
     impl SettingsColorView {
         #[unsafe(method(wantsUpdateLayer))]
@@ -254,11 +260,7 @@ define_class!(
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
             use objc2::DefinedClass;
-            let color = match *self.ivars() {
-                0 => crate::ui::style::Color::settings_background(),
-                1 => objc2_app_kit::NSColor::controlBackgroundColor(),
-                _ => objc2_app_kit::NSColor::labelColor().colorWithAlphaComponent(0.05),
-            };
+            let color = self.ivars()();
             if let Some(layer) = self.layer() { layer.setBackgroundColor(Some(&color.CGColor())); }
         }
     }
@@ -277,13 +279,33 @@ impl View {
     }
 
     /// The adaptive detail-pane surface for custom settings layouts.
-    pub fn settings_background(ui: &Ui) -> Self { Self::settings_color(ui, 0) }
+    pub fn settings_background(ui: &Ui) -> Self {
+        Self::settings_color(ui, crate::ui::style::Color::settings_background)
+    }
+
+    pub(crate) fn settings_color(ui: &Ui, color: fn() -> Retained<NSColor>) -> Self {
+        let native: Retained<SettingsColorView> = unsafe {
+            msg_send![
+                super(SettingsColorView::alloc(ui.mtm()).set_ivars(color)),
+                init
+            ]
+        };
+        native.setWantsLayer(true);
+        Self {
+            native: native.into_super(),
+            children: RefCell::new(Vec::new()),
+        }
+    }
 
     /// Adaptive card fill for view-based collection cells.
     pub fn settings_card(ui: &Ui) -> Self {
+        Self::card_surface(ui, NSColor::controlBackgroundColor)
+    }
+
+    pub(crate) fn card_surface(ui: &Ui, fill: fn() -> Retained<NSColor>) -> Self {
         let native: Retained<SettingsCardView> = unsafe {
             msg_send![
-                super(SettingsCardView::alloc(ui.mtm()).set_ivars(Cell::new(0))),
+                super(SettingsCardView::alloc(ui.mtm()).set_ivars(CardSurface { edges: Cell::new(0), fill })),
                 init
             ]
         };
@@ -297,23 +319,9 @@ impl View {
         use objc2::DefinedClass;
         if let Some(view) = self.native.downcast_ref::<SettingsCardView>() {
             let edges = u8::from(first) | (u8::from(last) << 1);
-            if view.ivars().replace(edges) != edges {
+            if view.ivars().edges.replace(edges) != edges {
                 view.setNeedsDisplay(true);
             }
-        }
-    }
-
-    pub(crate) fn settings_color(ui: &Ui, kind: u8) -> Self {
-        let native: Retained<SettingsColorView> = unsafe {
-            msg_send![
-                super(SettingsColorView::alloc(ui.mtm()).set_ivars(kind)),
-                init
-            ]
-        };
-        native.setWantsLayer(true);
-        Self {
-            native: native.into_super(),
-            children: RefCell::new(Vec::new()),
         }
     }
 

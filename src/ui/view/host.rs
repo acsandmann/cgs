@@ -9,6 +9,7 @@ use objc2_app_kit::{
 
 use super::prepare;
 use crate::ui::Ui;
+use crate::ui::motion;
 use crate::ui::view::{NativeView, View};
 
 pub struct PageHost {
@@ -31,6 +32,7 @@ struct Parked {
 impl PageHost {
     pub fn new(ui: &Ui) -> Self {
         let view = View::new(ui);
+        view.ns_view().setWantsLayer(true);
         let controller = NSViewController::new(ui.mtm());
         controller.setView(view.ns_view());
         Self {
@@ -77,6 +79,7 @@ impl PageHost {
         if self.is_current(page.ns_view()) {
             return;
         }
+        let replacing = self.page.borrow().is_some();
         self.leave();
         let index =
             self.parked.borrow().iter().position(|p| std::ptr::eq(&*p.view, page.ns_view()));
@@ -86,6 +89,10 @@ impl PageHost {
             page.ns_view().setHidden(false);
         } else {
             self.mount(page.ns_view(), page.view_controller());
+        }
+        // Fade the host once, without snapshots or keeping the outgoing page interactive.
+        if replacing {
+            motion::appear(self.ns_view(), 0.55, motion::STANDARD);
         }
         *self.cached.borrow_mut() = Some(Rc::downgrade(&page));
         *self.page.borrow_mut() = Some(Box::new(page));

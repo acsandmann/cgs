@@ -16,7 +16,6 @@ impl AddRemoveControl {
         let add = IconButton::new(ui, "plus", "Add");
         let remove = IconButton::new(ui, "minus", "Remove");
         for button in [&add, &remove] {
-            button.ns_button().setBordered(false);
             button.width(28.0);
             button.height(24.0);
         }

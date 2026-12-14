@@ -4,11 +4,10 @@ use std::rc::{Rc, Weak};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{AllocAnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSBezelStyle, NSButton, NSCellImagePosition, NSColor, NSEvent, NSEventMask, NSEventType,
-    NSImageSymbolConfiguration, NSLayoutConstraintOrientation, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSAnimationContext, NSBezelStyle, NSButton, NSCellImagePosition, NSColor, NSEvent, NSEventMask,
+    NSEventType, NSImageSymbolConfiguration, NSLayoutConstraintOrientation, NSView,
 };
 use objc2_foundation::NSString;
 
@@ -16,6 +15,7 @@ use crate::ui::app::Application;
 use crate::ui::controls::{Button, NumberField, Slider};
 use crate::ui::image::Symbol;
 use crate::ui::layout::{HStack, Spacer, VStack};
+use crate::ui::motion;
 use crate::ui::view::{NativeView, View};
 use crate::ui::window::Popover;
 use crate::ui::{CGPoint, CGRect, CGSize, Ui};
@@ -146,7 +146,6 @@ pub struct ChipIvars {
     owner: Weak<Inner>,
     index: usize,
     remove: RefCell<Option<Retained<NSButton>>>,
-    area: RefCell<Option<Retained<NSTrackingArea>>>,
 }
 
 define_class!(
@@ -163,28 +162,15 @@ define_class!(
                 owner.track(self, self.ivars().index, event);
             }
         }
-        #[unsafe(method(updateTrackingAreas))]
-        fn update_tracking_areas(&self) {
-            unsafe { let _: () = msg_send![super(self), updateTrackingAreas]; }
-            if self.ivars().area.borrow().is_some() { return; }
-            let area = unsafe {
-                NSTrackingArea::initWithRect_options_owner_userInfo(
-                    NSTrackingArea::alloc(),
-                    CGRect::ZERO,
-                    NSTrackingAreaOptions::MouseEnteredAndExited
-                        | NSTrackingAreaOptions::ActiveInKeyWindow
-                        | NSTrackingAreaOptions::InVisibleRect,
-                    Some(self),
-                    None,
-                )
-            };
-            self.addTrackingArea(&area);
-            *self.ivars().area.borrow_mut() = Some(area);
-        }
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _event: &NSEvent) { self.reveal(true); }
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) { self.reveal(false); }
+        #[unsafe(method(viewDidHide))]
+        fn hidden(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidHide]; }
+            self.reveal(false);
+        }
     }
 );
 
@@ -198,13 +184,16 @@ impl ChipButton {
         } else {
             0.0
         };
-        if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+        if !motion::enabled(&remove) {
             remove.setAlphaValue(alpha);
         } else {
+            NSAnimationContext::beginGrouping();
+            motion::configure(&NSAnimationContext::currentContext(), motion::QUICK);
             unsafe {
                 let animator: Retained<AnyObject> = msg_send![&*remove, animator];
                 let _: () = msg_send![&*animator, setAlphaValue: alpha];
             }
+            NSAnimationContext::endGrouping();
         }
     }
 }
@@ -380,11 +369,11 @@ impl Inner {
                         owner: Rc::downgrade(self),
                         index,
                         remove: RefCell::new(None),
-                        area: RefCell::new(None),
                     })),
                     init
                 ]
             };
+            crate::ui::view::track_hover(&native);
             native.setBezelStyle(NSBezelStyle::Push);
             if self.compact.get() {
                 native.setControlSize(objc2_app_kit::NSControlSize::Small);

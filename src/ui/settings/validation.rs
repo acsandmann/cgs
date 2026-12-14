@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use objc2_app_kit::{NSTextField, NSView};
 
 use crate::ui::Ui;
+use crate::ui::motion;
 use crate::ui::layout::VStack;
 use crate::ui::style::Color;
 use crate::ui::text::SecondaryLabel;
@@ -43,6 +44,7 @@ impl ValidationMessage {
         if *self.value.borrow() == *value {
             return;
         }
+        let appearing = self.ns_view().isHidden() && value.message().is_some();
         *self.value.borrow_mut() = value.clone();
         self.label.set_text(value.message().unwrap_or(""));
         let color = match value {
@@ -52,6 +54,9 @@ impl ValidationMessage {
         };
         self.label.ns_text_field().setTextColor(Some(&color));
         self.set_hidden(matches!(value, Validation::None));
+        if appearing {
+            motion::appear(self.ns_view(), 0.0, motion::QUICK);
+        }
         self.accessibility_label(value.message().unwrap_or(""));
         // Inline feedback must not push a sheet's actions outside its content.
         if let Some(window) = self.ns_view().window() {

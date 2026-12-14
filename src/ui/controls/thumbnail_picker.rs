@@ -197,24 +197,30 @@ impl Inner {
 
     fn select(&self, index: usize) {
         let previous = self.selected.replace(index);
-        if previous != index || !self.tiles[index].ring.ivars().get() {
-            self.refresh();
+        if previous != index {
+            self.update_selection(previous);
+            self.update_selection(index);
             self.view.noteFocusRingMaskChanged();
         }
     }
 
-    fn refresh(&self) {
+    fn update_selection(&self, index: usize) {
+        let tile = &self.tiles[index];
+        let selected = index == self.selected.get();
+        tile.ring.ivars().set(selected);
+        tile.ring.setNeedsDisplay(true);
+        tile.title.ns_text_field().setFont(Some(&*if selected {
+            Font::caption_emphasized()
+        } else {
+            Font::caption()
+        }));
+        // SAFETY: a radio button's accessibility value is an NSNumber.
+        unsafe { tile.view.setAccessibilityValue(Some(&NSNumber::new_bool(selected))) };
+    }
+
+    fn update_markers(&self) {
         let marker = self.marker.borrow();
         for (index, tile) in self.tiles.iter().enumerate() {
-            let selected = index == self.selected.get();
-            if tile.ring.ivars().replace(selected) != selected {
-                tile.ring.setNeedsDisplay(true);
-            }
-            tile.title.ns_text_field().setFont(Some(&*if selected {
-                Font::caption_emphasized()
-            } else {
-                Font::caption()
-            }));
             let mark = marker.as_ref().filter(|(marked, ..)| *marked == index);
             // Every tile reserves the marker's line so names stay aligned.
             tile.marker.set_text(mark.map_or(" ", |(_, text, _)| text.as_str()));
@@ -224,8 +230,6 @@ impl Inner {
             };
             tile.view
                 .setAccessibilityLabel(Some(&objc2_foundation::NSString::from_str(&spoken)));
-            // SAFETY: a radio button's accessibility value is an NSNumber.
-            unsafe { tile.view.setAccessibilityValue(Some(&NSNumber::new_bool(selected))) };
         }
     }
 
@@ -301,7 +305,10 @@ impl ThumbnailPicker {
                 _row: row,
             }
         }));
-        picker.0.refresh();
+        for index in 0..picker.0.tiles.len() {
+            picker.0.update_selection(index);
+        }
+        picker.0.update_markers();
         picker
     }
 
@@ -337,7 +344,7 @@ impl ThumbnailPicker {
         let marker = index.map(|index| (index, text.to_owned(), spoken.to_owned()));
         if *self.0.marker.borrow() != marker {
             *self.0.marker.borrow_mut() = marker;
-            self.0.refresh();
+            self.0.update_markers();
         }
     }
 }
@@ -399,6 +406,7 @@ impl Tile {
         crate::ui::view::prepare(&ring);
         content.ns_stack_view().insertArrangedSubview_atIndex(&ring, 0);
         content.ns_stack_view().setCustomSpacing_afterView(6.0, &ring);
+        crate::ui::view::HoverHighlight::install(&view, crate::ui::layout::uniform_insets(0.0));
         view.addSubview(content.ns_view());
         crate::ui::view::pin(&view, content.ns_view(), crate::ui::layout::uniform_insets(0.0));
         Self {

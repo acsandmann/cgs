@@ -9,7 +9,7 @@ use crate::ui::collection::Table;
 use crate::ui::input::SearchField;
 use crate::ui::layout::{VStack, uniform_insets};
 use crate::ui::text::{Caption, Label, SubsectionTitle};
-use crate::ui::view::{NativeControl, NativeView, PageHost, View};
+use crate::ui::view::{HoverHighlight, NativeControl, NativeView, PageHost, View};
 use crate::ui::{CGSize, Insets, Ui};
 
 /// Back and forward history for typed settings destinations.
@@ -147,7 +147,8 @@ impl<T: Clone + PartialEq + 'static> SettingsNavigation<T> {
         native.setSelectionHighlightStyle(NSTableViewSelectionHighlightStyle::None);
         native.setIntercellSpacing(CGSize::new(0.0, 0.0));
         native.setBackgroundColor(&NSColor::clearColor());
-        table.min_width(210.0);
+        // Let the sidebar yield space to the inspector in compact windows.
+        table.min_width(180.0);
         let width = table.ns_view().widthAnchor().constraintEqualToConstant(215.0);
         width.setPriority(499.0);
         width.setActive(true);
@@ -160,7 +161,6 @@ impl<T: Clone + PartialEq + 'static> SettingsNavigation<T> {
             matches!(self.table.row(index), Some(SettingsRow::Destination(item)) if &item.id == id)
         });
         self.table.set_selected(index);
-        update_settings_selection(self.table.ns_table_view());
     }
 
     pub fn accessibility_label(&self, label: &str) {
@@ -177,13 +177,11 @@ impl<T: Clone + PartialEq + 'static> NativeView for SettingsNavigation<T> {
 }
 
 fn style_settings_cell(cell: &NSTableCellView, selected: bool) {
-    if let Some(highlight) = cell.subviews().firstObject() {
-        if let Some(layer) = highlight.layer() {
-            layer.setOpacity(if selected { 1.0 } else { 0.0 });
-        }
-    }
-    if let Some(field) = unsafe { cell.textField() } {
-        field.setTextColor(Some(&NSColor::labelColor()));
+    if let Some(highlight) = cell.subviews().firstObject()
+        && let Some(highlight) = highlight.downcast_ref::<HoverHighlight>()
+        && highlight.select(selected)
+        && let Some(field) = unsafe { cell.textField() }
+    {
         field.setFont(Some(&*if selected {
             crate::ui::style::Font::body_emphasized()
         } else {
@@ -218,14 +216,8 @@ fn settings_destination_cell(
     badge_color: SettingsBadge,
 ) -> SettingsDestinationCell {
     let native = NSTableCellView::new(ui.mtm());
-    let highlight = crate::ui::view::View::settings_color(ui, 2);
-    highlight.ns_view().setWantsLayer(true);
-    if let Some(layer) = highlight.ns_view().layer() {
-        layer.setCornerRadius(9.0);
-    }
-    native.addSubview(highlight.ns_view());
-    highlight.ns_view().setTranslatesAutoresizingMaskIntoConstraints(false);
-    let label = crate::ui::text::Label::new(ui, title);
+    HoverHighlight::install(&native, Insets { top: 0.0, left: 10.0, bottom: 0.0, right: 10.0 });
+    let label = crate::ui::text::Label::new(ui, title).truncating();
     label.ns_view().setTranslatesAutoresizingMaskIntoConstraints(false);
     native.addSubview(label.ns_view());
     unsafe {
@@ -263,19 +255,6 @@ fn settings_destination_cell(
     badge.ns_view().setTranslatesAutoresizingMaskIntoConstraints(false);
     native.addSubview(badge.ns_view());
     NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
-        highlight
-            .ns_view()
-            .leadingAnchor()
-            .constraintEqualToAnchor_constant(&native.leadingAnchor(), 10.0),
-        highlight
-            .ns_view()
-            .trailingAnchor()
-            .constraintEqualToAnchor_constant(&native.trailingAnchor(), -10.0),
-        highlight.ns_view().topAnchor().constraintEqualToAnchor(&native.topAnchor()),
-        highlight
-            .ns_view()
-            .bottomAnchor()
-            .constraintEqualToAnchor(&native.bottomAnchor()),
         badge
             .ns_view()
             .leadingAnchor()
@@ -315,8 +294,7 @@ pub fn settings_sidebar_pane(
                 .push(search),
         )
         .push(content);
-    let background = crate::ui::view::View::settings_color(ui, 1).safe_area_content(pane);
-    background
+    View::settings_color(ui, NSColor::controlBackgroundColor).safe_area_content(pane)
 }
 
 

@@ -54,12 +54,10 @@ impl SettingsPage {
         fill.setPriority(750.0);
         fill.setActive(true);
         let scroll = ScrollView::new(ui, outer);
-        scroll.ns_scroll_view().setDrawsBackground(true);
-        // Give the detail pane a subtle tint so its boundary with the white
-        // navigation sidebar remains visible even without a prominent divider.
+        // Let the settings background show through the scroll view.
         scroll.ns_scroll_view().setDrawsBackground(false);
         scroll.fit_width();
-        let root = View::settings_color(ui, 0);
+        let root = View::settings_background(ui);
         root.ns_view().addSubview(scroll.ns_view());
         crate::ui::view::prepare(scroll.ns_view());
         let parent = root.ns_view();
@@ -197,7 +195,7 @@ pub struct ScrollHeader {
 impl ScrollHeader {
     pub fn new(ui: &Ui, header: impl NativeView, content: impl NativeView) -> Self {
         crate::ui::layout::set_scroll_header(content.ns_view(), header.ns_view());
-        let root = View::settings_color(ui, 0).content(content, crate::ui::layout::uniform_insets(0.0));
+        let root = View::settings_background(ui).content(content, crate::ui::layout::uniform_insets(0.0));
         root.ns_view().addSubview(header.ns_view());
         crate::ui::view::prepare(header.ns_view());
         header.ns_view().topAnchor()

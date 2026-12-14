@@ -5,11 +5,13 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAnimationContext, NSAppearanceCustomization, NSColor, NSView, NSWorkspace,
+    NSAccessibility, NSAnimationContext, NSAppearanceCustomization, NSColor, NSEvent, NSView,
+    NSWorkspace,
 };
 use objc2_quartz_core::{CAAutoresizingMask, CALayer, CATransaction};
 
 use crate::ui::drawing::LayerHost;
+use crate::ui::motion;
 use crate::ui::view::NativeView;
 use crate::ui::{CGPoint, CGRect, CGSize, Ui};
 
@@ -23,6 +25,15 @@ define_class!(
         // Illustrations never intercept their enclosing native control’s clicks.
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, _point: CGPoint) -> *mut NSView { std::ptr::null_mut() }
+        #[unsafe(method(mouseEntered:))]
+        fn entered(&self, _: &NSEvent) { self.set_hovered(true); }
+        #[unsafe(method(mouseExited:))]
+        fn exited(&self, _: &NSEvent) { self.set_hovered(false); }
+        #[unsafe(method(viewDidHide))]
+        fn hidden(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidHide]; }
+            self.set_hovered(false);
+        }
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn appearance_changed(&self) {
             unsafe { let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance]; }
@@ -38,12 +49,32 @@ impl NativeView for PreviewView {
 #[derive(Default)]
 struct PreviewState {
     selected: Cell<bool>,
+    hovered: Cell<bool>,
     illustration: bool,
     /// An accent ring just outside the canvas, shown while selected.
     ring: Option<Retained<CALayer>>,
 }
 
 impl PreviewView {
+    fn set_hovered(&self, hovered: bool) {
+        if self.ivars().hovered.replace(hovered) != hovered {
+            self.update_ring();
+        }
+    }
+
+    fn update_ring(&self) {
+        let state = self.ivars();
+        let Some(ring) = &state.ring else { return };
+        let opacity = if state.selected.get() {
+            1.0
+        } else if state.hovered.get() {
+            0.32
+        } else {
+            0.0
+        };
+        motion::set_opacity(self, ring, opacity);
+    }
+
     fn update_palette(&self) {
         let Some(layer) = self.layer() else { return };
         // Resolve semantic colors using this view’s appearance before assigning CGColors.
@@ -52,7 +83,7 @@ impl PreviewView {
             // defined edge, so overlapping windows layer cleanly at thumbnail size.
             // Selection tints the desktop, and rings selectable previews with the accent.
             let selected = self.ivars().selected.get();
-            let surface = grouped_surface();
+            let surface = NSColor::controlBackgroundColor();
             let accent = NSColor::controlAccentColor();
             let label = NSColor::labelColor();
             let mix = |color: &NSColor, fraction: f64, ink: &NSColor| {
@@ -101,7 +132,6 @@ impl PreviewView {
             });
             if let Some(ring) = &self.ivars().ring {
                 ring.setBorderColor(Some(&accent.CGColor()));
-                ring.setHidden(!selected);
             }
             for view in self.subviews() {
                 if let Some(layer) = view.layer() {
@@ -162,30 +192,6 @@ impl PreviewView {
     }
 }
 
-/// The opaque color of a grouped settings surface (`GroupBox`) over the window
-/// background, so previews blend into it instead of reading as darker panels.
-fn grouped_surface() -> objc2::rc::Retained<NSColor> {
-    let srgb = objc2_app_kit::NSColorSpace::sRGBColorSpace();
-    let base = NSColor::windowBackgroundColor();
-    let fill = NSColor::quaternarySystemFillColor();
-    match (
-        base.colorUsingColorSpace(&srgb),
-        fill.colorUsingColorSpace(&srgb),
-    ) {
-        (Some(base), Some(fill)) => {
-            let alpha = fill.alphaComponent();
-            let over = |top: f64, bottom: f64| top * alpha + bottom * (1.0 - alpha);
-            NSColor::colorWithSRGBRed_green_blue_alpha(
-                over(fill.redComponent(), base.redComponent()),
-                over(fill.greenComponent(), base.greenComponent()),
-                over(fill.blueComponent(), base.blueComponent()),
-                1.0,
-            )
-        }
-        _ => base,
-    }
-}
-
 /// A window in a layout illustration. Stable IDs preserve native views across
 /// rearrangements. Frames use canvas points and a top-left origin; slice order
 /// determines back-to-front stacking, so overlapping layouts work too.
@@ -232,6 +238,7 @@ impl LayoutPreview {
     /// Selectable previews also show a native accent ring around the canvas.
     pub fn set_selected(&self, selected: bool) {
         if self.host.ivars().selected.replace(selected) != selected {
+            self.host.update_ring();
             self.host.update_palette();
         }
     }
@@ -271,17 +278,21 @@ impl LayoutPreview {
             ));
             ring.setCornerRadius(radius + outset);
             ring.setBorderWidth(2.5);
-            ring.setHidden(true);
+            ring.setOpacity(0.0);
             root.addSublayer(&ring);
             ring
         });
         let state = PreviewState {
             selected: Cell::new(false),
+            hovered: Cell::new(false),
             illustration,
             ring,
         };
         let host: Retained<PreviewView> =
             unsafe { msg_send![super(PreviewView::alloc(ui.mtm()).set_ivars(state)), init] };
+        if selectable {
+            crate::ui::view::track_hover(&host);
+        }
         host.setAccessibilityElement(true);
         host.setAccessibilityRole(Some(unsafe { objc2_app_kit::NSAccessibilityImageRole }));
         host.setWantsLayer(true);
@@ -323,16 +334,16 @@ impl LayoutPreview {
         });
         let duration = match animation {
             PreviewAnimation::Animated(duration)
-                if self.initialized.get()
-                    && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() =>
+                if self.initialized.get() && motion::enabled(&self.host) =>
             {
                 duration.as_secs_f64()
             }
             _ => 0.0,
         };
         NSAnimationContext::beginGrouping();
-        NSAnimationContext::currentContext().setDuration(duration);
-        for window in layout {
+        motion::configure(&NSAnimationContext::currentContext(), duration);
+        let mut added = false;
+        for (position, window) in layout.iter().enumerate() {
             let frame = CGRect::new(
                 CGPoint::new(
                     window.frame.origin.x,
@@ -340,9 +351,14 @@ impl LayoutPreview {
                 ),
                 window.frame.size,
             );
-            let index = windows.iter().position(|w| w.id == window.id);
+            let index = if same_order {
+                Some(position)
+            } else {
+                windows.iter().position(|w| w.id == window.id)
+            };
             let existing = index.is_some();
             let index = index.unwrap_or_else(|| {
+                added = true;
                 let layer = CALayer::layer();
                 layer.setCornerRadius(if self.host.ivars().illustration {
                     7.0
@@ -407,7 +423,12 @@ impl LayoutPreview {
                 });
                 windows.len() - 1
             });
-            let pane = &mut windows[index];
+            // Keep the model in stacking order too, so a repeated layout is a no-op.
+            windows.swap(position, index);
+            let pane = &mut windows[position];
+            if same_order && pane.frame == window.frame {
+                continue;
+            }
             pane.view
                 .ns_view()
                 .setHidden(frame.size.width <= 0.0 || frame.size.height <= 0.0);
@@ -417,18 +438,20 @@ impl LayoutPreview {
                         objc2::msg_send![pane.view.ns_view(), animator];
                     let _: () = objc2::msg_send![&*animator, setFrame: frame];
                 }
-            } else {
+            } else if existing && pane.frame != window.frame {
                 pane.view.ns_view().setFrame(frame);
             }
             pane.frame = window.frame;
-            if !same_order {
+            if existing && !same_order {
                 // Move to the front in supplied order without recreating the view.
                 pane.view.ns_view().removeFromSuperview();
                 self.host.addSubview(pane.view.ns_view());
             }
         }
         NSAnimationContext::endGrouping();
-        self.host.update_palette();
+        if added {
+            self.host.update_palette();
+        }
         self.initialized.set(true);
     }
 

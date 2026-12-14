@@ -6,6 +6,7 @@ use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::NSArray;
 
+use crate::ui::motion;
 use crate::ui::view::{Metrics, NativeView, View, prepare};
 use crate::ui::{Insets, Ui};
 
@@ -359,9 +360,10 @@ impl GroupBox {
         let native = NSBox::new(ui.mtm());
         native.setBoxType(NSBoxType::Custom);
         native.setTitlePosition(NSTitlePosition::NoTitle);
-        native.setBorderWidth(0.0);
-        native.setCornerRadius(10.0);
-        native.setFillColor(&NSColor::quaternarySystemFillColor());
+        native.setBorderWidth(0.5);
+        native.setBorderColor(&NSColor::separatorColor());
+        native.setCornerRadius(Metrics::CARD_RADIUS);
+        native.setFillColor(&NSColor::controlBackgroundColor());
         // Animate the group boundary with an explicitly layer-backed child subtree.
         native.setWantsLayer(content.ns_view().wantsLayer());
         native.setContentViewMargins(crate::ui::CGSize::new(0.0, 0.0));
@@ -611,6 +613,7 @@ impl Disclosure {
         native.setButtonType(NSButtonType::PushOnPushOff);
         native.setBordered(false);
         native.setTitle(&objc2_foundation::NSString::from_str(""));
+        crate::ui::view::HoverHighlight::install(&native, uniform_insets(1.0));
         native.addSubview(heading.ns_view());
         crate::ui::view::pin(&native, heading.ns_view(), crate::ui::layout::uniform_insets(0.0));
         let button = crate::ui::controls::Button::from_native(ui, native.into_super());
@@ -628,9 +631,8 @@ impl Disclosure {
                 }
                 NSAnimationContext::beginGrouping();
                 let context = NSAnimationContext::currentContext();
-                let animate = view.window().is_some_and(|window| window.isVisible())
-                    && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-                context.setDuration(if animate { 0.18 } else { 0.0 });
+                let animate = weak_button.load().is_some_and(|button| motion::enabled(&button));
+                motion::configure(&context, if animate { motion::STANDARD } else { 0.0 });
                 context.setAllowsImplicitAnimation(animate);
                 if callback.borrow_mut()(expanded) {
                     view.setHidden(!expanded);
@@ -748,16 +750,9 @@ impl Disclosure {
 
     pub fn set_expanded(&self, value: bool) {
         self.body.set_hidden(!value);
-        self.arrow.ns_button().setState(if value {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
-        self.button.ns_button().setState(if value {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
+        let state = if value { NSControlStateValueOn } else { NSControlStateValueOff };
+        self.arrow.ns_button().setState(state);
+        self.button.ns_button().setState(state);
     }
 
     pub fn ns_button(&self) -> &NSButton { self.button.ns_button() }

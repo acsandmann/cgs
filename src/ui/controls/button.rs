@@ -53,8 +53,19 @@ impl Button {
         self
     }
 
+    /// Text and symbol actions use AppKit's hover-only bezel. Leave custom content bare.
     pub fn borderless(self) -> Self {
+        if self.native.image().is_some() || !self.native.title().is_empty() {
+            return self.accessory();
+        }
         self.native.setBordered(false);
+        self
+    }
+
+    /// A native accessory bezel that appears only under the pointer.
+    pub(crate) fn accessory(self) -> Self {
+        self.native.setBezelStyle(NSBezelStyle::AccessoryBar);
+        self.native.setShowsBorderOnlyWhileMouseInside(true);
         self
     }
 
@@ -83,8 +94,7 @@ native_control!(Button, NSButton, ns_button);
 pub struct IconButton(Button);
 impl IconButton {
     pub fn new(ui: &Ui, symbol: &str, label: &str) -> Self {
-        let button = Button::new(ui, label).symbol(symbol);
-        button.ns_button().setBezelStyle(NSBezelStyle::AccessoryBar);
+        let button = Button::new(ui, label).symbol(symbol).accessory();
         button.ns_button().setControlSize(NSControlSize::Small);
         button.accessibility_label(label);
         Self(button)

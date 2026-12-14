@@ -8,9 +8,9 @@ use objc2_foundation::NSString;
 
 use crate::ui::Ui;
 use crate::ui::collection::Table;
-use crate::ui::layout::VStack;
+use crate::ui::layout::{VStack, uniform_insets};
 use crate::ui::text::Label;
-use crate::ui::view::{NativeControl, NativeView};
+use crate::ui::view::{NativeControl, NativeView, View};
 
 struct SettingsCellContent {
     content: crate::ui::layout::HStack,
@@ -18,8 +18,10 @@ struct SettingsCellContent {
     summary: Option<Rc<crate::ui::text::Caption>>,
     trailing: Option<Rc<Label>>,
     icon: Option<Retained<NSImageView>>,
+    chevron: Option<Retained<NSImageView>>,
     button: Option<Rc<crate::ui::controls::Button>>,
-    divider: Rc<crate::ui::layout::Divider>,
+    highlight: View,
+    divider: crate::ui::layout::Divider,
     index: Rc<Cell<usize>>,
 }
 define_class!(
@@ -28,8 +30,33 @@ define_class!(
     #[name = "CgUiSettingsListCell"]
     #[ivars = SettingsCellContent]
     struct SettingsListCell;
+    impl SettingsListCell {
+        #[unsafe(method(mouseEntered:))]
+        fn entered(&self, _: &NSEvent) { self.hover(true); }
+        #[unsafe(method(mouseExited:))]
+        fn exited(&self, _: &NSEvent) { self.hover(false); }
+        #[unsafe(method(viewDidHide))]
+        fn hidden(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidHide]; }
+            self.hover(false);
+        }
+    }
 );
 impl SettingsListCell {
+    // Keep the card continuous across rows, including during native selection and drag.
+    fn hover(&self, hovered: bool) {
+        let cell = self.ivars();
+        if let Some(layer) = cell.highlight.ns_view().layer() {
+            crate::ui::motion::set_opacity(self, &layer, if hovered { 0.7 } else { 0.0 });
+        }
+        let tint = if hovered { NSColor::controlAccentColor() } else { NSColor::secondaryLabelColor() };
+        if let Some(chevron) = &cell.chevron {
+            chevron.setContentTintColor(Some(&tint));
+        } else if let Some(button) = &cell.button {
+            button.ns_button().setContentTintColor(Some(&tint));
+        }
+    }
+
     fn new(
         ui: &Ui,
         open: Rc<RefCell<Option<Box<dyn FnMut(usize)>>>>,
@@ -39,9 +66,9 @@ impl SettingsListCell {
         external: bool,
         opens: bool,
     ) -> Retained<Self> {
-        let title = Rc::new(Label::new(ui, ""));
+        let title = Rc::new(Label::new(ui, "").truncating());
         let summary = (!inline).then(|| Rc::new(crate::ui::text::Caption::single_line(ui, "")));
-        let trailing = inline.then(|| Rc::new(Label::new(ui, "")));
+        let trailing = inline.then(|| Rc::new(Label::new(ui, "").truncating()));
         let icon = has_icon.then(|| {
             let image = NSImageView::new(ui.mtm());
             image.widthAnchor().constraintEqualToConstant(22.0).setActive(true);
@@ -60,7 +87,6 @@ impl SettingsListCell {
                 .as_deref(),
             );
             image.widthAnchor().constraintEqualToConstant(12.0).setActive(true);
-            image.setContentTintColor(Some(&crate::ui::style::Color::secondary_label()));
             image.setAccessibilityElement(false);
             image
         });
@@ -70,16 +96,13 @@ impl SettingsListCell {
             let button = Rc::new(
                 crate::ui::controls::Button::new(ui, "Open")
                     .symbol("chevron.forward")
-                    .borderless()
                     .on_click(move || {
                         if let Some(open) = open.borrow_mut().as_mut() {
                             open(action_index.get());
                         }
                     }),
             );
-            button
-                .ns_button()
-                .setContentTintColor(Some(&crate::ui::style::Color::secondary_label()));
+            button.ns_button().setBordered(false);
             button.control_size(NSControlSize::Small);
             button.width(16.0);
             button
@@ -108,29 +131,43 @@ impl SettingsListCell {
         if let Some(button) = &button {
             row = row.push(button.clone());
         }
-        let divider = Rc::new(crate::ui::layout::Divider::new(ui));
-        let content = row;
+        let highlight = {
+            let view = View::card_surface(ui, NSColor::quaternarySystemFillColor);
+            view.ns_view().setWantsLayer(true);
+            view.ns_view().setAccessibilityElement(false);
+            if let Some(layer) = view.ns_view().layer() {
+                layer.setOpacity(0.0);
+            }
+            view
+        };
         let native: Retained<Self> = unsafe {
             msg_send![
                 super(Self::alloc(ui.mtm()).set_ivars(SettingsCellContent {
-                    content,
+                    content: row,
                     title,
                     summary,
                     trailing,
                     icon,
+                    chevron,
                     button,
-                    divider,
+                    highlight,
+                    divider: crate::ui::layout::Divider::new(ui),
                     index,
                 })),
                 init
             ]
         };
+        let fill = native.ivars().highlight.ns_view();
+        native.addSubview(fill);
+        crate::ui::view::pin(&native, fill, uniform_insets(0.0));
+        native.hover(false);
+        crate::ui::view::track_hover(&native);
         native.addSubview(native.ivars().content.ns_view());
         native.addSubview(native.ivars().divider.ns_view());
         let line = native.ivars().divider.ns_view();
         crate::ui::view::prepare(line);
         line.leadingAnchor()
-            .constraintEqualToAnchor_constant(&native.leadingAnchor(), 12.0)
+            .constraintEqualToAnchor(&native.ivars().title.ns_view().leadingAnchor())
             .setActive(true);
         line.trailingAnchor()
             .constraintEqualToAnchor_constant(&native.trailingAnchor(), -12.0)
@@ -139,12 +176,7 @@ impl SettingsListCell {
             .constraintEqualToAnchor(&native.bottomAnchor())
             .setActive(true);
         line.heightAnchor().constraintEqualToConstant(1.0).setActive(true);
-        crate::ui::view::pin(&native, native.ivars().content.ns_view(), crate::ui::Insets {
-            top: 0.0,
-            left: 0.0,
-            bottom: 0.0,
-            right: 0.0,
-        });
+        crate::ui::view::pin(&native, native.ivars().content.ns_view(), uniform_insets(0.0));
         unsafe {
             native.setTextField(Some(native.ivars().title.ns_text_field()));
             native.setImageView(native.ivars().icon.as_deref());
@@ -161,6 +193,10 @@ impl SettingsListCell {
         count: usize,
     ) {
         let cell = self.ivars();
+        cell.highlight.set_card_edges(index == 0, index + 1 == count);
+        if cell.index.get() != index {
+            self.hover(false);
+        }
         cell.index.set(index);
         cell.title.set_text(name);
         cell.title.tooltip(name);
@@ -277,16 +313,13 @@ impl<T: 'static> SettingsList<T> {
         // The enclosing group supplies the surface; avoid NSTableView's extra inset margins.
         table.ns_table_view().setStyle(NSTableViewStyle::Plain);
         table.ns_table_view().setHeaderView(None);
-        table.ns_table_view().setRowHeight(44.0);
+        table.ns_table_view().setIntercellSpacing(crate::ui::CGSize::ZERO);
+        table.ns_table_view().setRowHeight(48.0);
         table.ns_table_view().setBackgroundColor(&NSColor::clearColor());
         table.ns_scroll_view().setDrawsBackground(false);
-        let surface =
-            crate::ui::layout::GroupBox::with_insets(ui, table.ns_view().retain(), crate::ui::Insets {
-                top: 0.0,
-                left: 0.0,
-                bottom: 0.0,
-                right: 0.0,
-            });
+        let surface = crate::ui::layout::GroupBox::with_insets(
+            ui, table.ns_view().retain(), uniform_insets(0.0),
+        );
         let empty = crate::ui::text::SecondaryLabel::new(ui, "No items");
         empty.ns_text_field().setAlignment(NSTextAlignment::Center);
         surface.ns_view().addSubview(empty.ns_view());

@@ -87,40 +87,13 @@ fn key_display(event: &NSEvent) -> String {
             .unwrap_or_default(),
     }
 }
-fn track_hover(view: &NSView) -> Retained<NSTrackingArea> {
-    let options = NSTrackingAreaOptions::MouseEnteredAndExited
-        | NSTrackingAreaOptions::ActiveInKeyWindow
-        | NSTrackingAreaOptions::InVisibleRect;
-    let area = unsafe {
-        NSTrackingArea::initWithRect_options_owner_userInfo(
-            NSTrackingArea::alloc(),
-            crate::ui::CGRect::ZERO,
-            options,
-            Some(view),
-            None,
-        )
-    };
-    view.addTrackingArea(&area);
-    area
-}
-
-struct RecordingActionState {
-    removes_binding: bool,
-    tracking: OnceCell<Retained<NSTrackingArea>>,
-}
-
 define_class!(
     #[unsafe(super(NSButton))]
     #[thread_kind = MainThreadOnly]
     #[name = "CgsRecordingAction"]
-    #[ivars = RecordingActionState]
+    #[ivars = bool]
     struct RecordingAction;
     impl RecordingAction {
-        #[unsafe(method(updateTrackingAreas))]
-        fn update_tracking(&self) {
-            unsafe { let _: () = msg_send![super(self), updateTrackingAreas]; }
-            self.ivars().tracking.get_or_init(|| track_hover(self));
-        }
         #[unsafe(method(mouseEntered:))]
         fn entered(&self, _: &NSEvent) {
             if !self.isEnabled() {
@@ -128,7 +101,7 @@ define_class!(
             }
             let draw = block2::StackBlock::new(|| {
                 let neutral = NSColor::secondaryLabelColor();
-                let accent = if self.ivars().removes_binding {
+                let accent = if *self.ivars() {
                     NSColor::systemRedColor()
                 } else {
                     NSColor::systemOrangeColor()
@@ -161,7 +134,6 @@ struct RecorderState {
     focused: Cell<bool>,
     placeholder: RefCell<Option<String>>,
     surface: RefCell<Option<objc2::rc::Weak<NSBox>>>,
-    tracking: OnceCell<Retained<NSTrackingArea>>,
     actions: RefCell<Option<objc2::rc::Weak<NSView>>>,
     remove: OnceCell<objc2::rc::Weak<NSButton>>,
     modifiers_only: bool,
@@ -201,11 +173,6 @@ define_class!(
         fn window_resigned(&self, _: &objc2_foundation::NSNotification) {
             self.ivars().hovered.set(false);
             self.abort();
-        }
-        #[unsafe(method(updateTrackingAreas))]
-        fn update_tracking(&self) {
-            unsafe { let _: () = msg_send![super(self), updateTrackingAreas]; }
-            self.ivars().tracking.get_or_init(|| track_hover(self));
         }
         #[unsafe(method(mouseEntered:))]
         fn entered(&self, _: &NSEvent) {
@@ -301,7 +268,6 @@ impl RecorderButton {
             focused: Cell::new(false),
             placeholder: RefCell::new(None),
             surface: RefCell::new(None),
-            tracking: OnceCell::new(),
             actions: RefCell::new(None),
             remove: OnceCell::new(),
             modifiers_only,
@@ -313,6 +279,7 @@ impl RecorderButton {
             capture: RefCell::new(None),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        crate::ui::view::track_hover(&this);
         this.setBezelStyle(crate::ui::controls::action_button_bezel());
         unsafe {
             this.setTarget(Some(&this));
@@ -354,11 +321,9 @@ impl RecorderButton {
             ),
         ] {
             let removes_binding = action == sel!(clearRecordedShortcut:);
-            let button = RecordingAction::alloc(self.mtm()).set_ivars(RecordingActionState {
-                removes_binding,
-                tracking: OnceCell::new(),
-            });
+            let button = RecordingAction::alloc(self.mtm()).set_ivars(removes_binding);
             let button: Retained<RecordingAction> = unsafe { msg_send![super(button), init] };
+            crate::ui::view::track_hover(&button);
             button.setBordered(false);
             button.setRefusesFirstResponder(true);
             button.setFocusRingType(NSFocusRingType::None);
@@ -473,15 +438,8 @@ impl RecorderButton {
                 remove.setHidden(!bound);
             }
             actions.setHidden(!recording);
-            if reveal && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
-                actions.setAlphaValue(0.);
-                NSAnimationContext::beginGrouping();
-                NSAnimationContext::currentContext().setDuration(0.14);
-                let animator: Retained<NSView> = unsafe { msg_send![&*actions, animator] };
-                animator.setAlphaValue(1.);
-                NSAnimationContext::endGrouping();
-            } else if !recording {
-                actions.setAlphaValue(1.);
+            if reveal {
+                crate::ui::motion::appear(&actions, 0.0, crate::ui::motion::QUICK);
             }
         }
         self.setAlignment(if recording {

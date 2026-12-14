@@ -1,5 +1,6 @@
 pub struct Metrics;
 impl Metrics {
+    pub(crate) const CARD_RADIUS: f64 = 12.0;
     pub const CONTROL_SPACING: f64 = 8.0;
     pub const DETAIL_MIN_WIDTH: f64 = 400.0;
     pub const PAGE_INSET: f64 = 20.0;

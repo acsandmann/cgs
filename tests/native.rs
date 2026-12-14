@@ -1855,6 +1855,148 @@ fn symbol_segments_name_each_choice(ui: &Ui) {
     );
 }
 
+fn preview_reordering_preserves_window_identity(ui: &Ui) {
+    use cgs::ui::controls::{PreviewAnimation, PreviewWindow};
+    let preview = LayoutPreview::new(ui, CGSize::new(64.0, 40.0));
+    let pane = |id| PreviewWindow::new(id, CGRect::new(CGPoint::ZERO, CGSize::new(30.0, 20.0)));
+    let apply = |layout: &[PreviewWindow]| {
+        preview.set_windows(layout, PreviewAnimation::Immediate);
+        preview.ns_view().subviews()
+    };
+    let original = apply(&[pane(0), pane(1)]);
+    let reordered = [pane(1), pane(2), pane(0)];
+    for views in [apply(&reordered), apply(&reordered)] {
+        assert_eq!(views.len(), 3);
+        assert_eq!(views.objectAtIndex(0), original.objectAtIndex(1));
+        assert_eq!(views.objectAtIndex(2), original.objectAtIndex(0));
+    }
+    let restored = apply(&[pane(0), pane(1)]);
+    assert_eq!(restored, original);
+}
+
+fn header_and_list_hover_are_local(ui: &Ui) {
+    let event = event(0, "", Modifiers::empty());
+    let add = Button::new(ui, "Add").symbol("plus");
+    let more = Popup::actions(ui, "More", Menu::new(ui));
+    let buttons = [add.ns_view().retain(), more.ns_view().retain()];
+    let header = cgs::ui::settings::ShortcutPresentation::toolbar(ui, add, more);
+    let window = Window::new(ui);
+    let toolbar = cgs::ui::navigation::Toolbar::navigation(ui, "cgs.test.hover");
+    toolbar.attach(window.ns_window());
+    toolbar.set_page_controls(ui, Some(&header));
+    for button in buttons {
+        let fill = button.subviews().iter().find(|view| {
+            view.layer().is_some_and(|layer| layer.cornerRadius() == 18.0)
+        }).expect("round toolbar highlight");
+        let layer = fill.layer().unwrap();
+        let frame = button.frame();
+        fill.mouseEntered(&event);
+        assert!(layer.opacity() > 0.0);
+        assert!(fill.hitTest(CGPoint::new(12.0, 12.0)).is_none());
+        fill.mouseExited(&event);
+        assert_eq!(layer.opacity(), 0.0);
+        assert_eq!(button.frame(), frame);
+    }
+    window.close();
+
+    let list = Rc::new(SettingsList::new(ui, String::clone, |_| "Workspace 1".into())
+        .on_open(|_| panic!("hover must not open the row")));
+    list.set_rows(vec!["App".to_owned()]);
+    let page = SettingsPage::new(ui, "").section(list.clone());
+    let window = SettingsWindow::with_size(ui, "List", CGSize::new(500.0, 300.0)).content(page);
+    assert!(window.ns_window().isOpaque());
+    let content = window.ns_window().contentView().unwrap();
+    content.layoutSubtreeIfNeeded();
+    let table = list.ns_table_view();
+    let cell = table.viewAtColumn_row_makeIfNecessary(0, 0, true).unwrap();
+    let fill = cell.subviews().firstObject().unwrap();
+    assert_eq!(fill.frame(), cell.bounds(), "hover spans the full row");
+    let arrow = find::<objc2_app_kit::NSButton>(&cell).unwrap();
+    let idle = arrow.contentTintColor().unwrap();
+    cell.mouseEntered(&event);
+    assert!(fill.layer().unwrap().opacity() > 0.0);
+    assert_eq!(arrow.contentTintColor().unwrap(), objc2_app_kit::NSColor::controlAccentColor());
+    assert_eq!(table.selectedRow(), -1);
+    cell.mouseExited(&event);
+    assert_eq!(fill.layer().unwrap().opacity(), 0.0);
+    assert_eq!(arrow.contentTintColor().unwrap(), idle);
+    window.close();
+}
+
+fn settings_hover_keeps_selection_and_hit_targets(ui: &Ui) {
+    use cgs::ui::settings::{SettingsBadge, SettingsDestination, SettingsNavigation};
+    let choices = ["General", "Layouts"].map(|title| SettingsDestination {
+        id: title,
+        title,
+        symbol: "gearshape",
+        badge: SettingsBadge::Gray,
+        starts_group: false,
+    });
+    let sidebar = Rc::new(SettingsNavigation::new(ui, choices.into(), |_| {}));
+    let window = Window::new(ui).size(CGSize::new(215.0, 200.0)).content(sidebar.clone());
+    window.ns_window().contentView().unwrap().layoutSubtreeIfNeeded();
+    let table = sidebar.ns_table_view();
+    let row = table.viewAtColumn_row_makeIfNecessary(0, 0, true).unwrap();
+    let cell = row.subviews().firstObject().unwrap();
+    let fill = cell.subviews().firstObject().unwrap();
+    let layer = fill.layer().unwrap();
+    let event = event(0, "", Modifiers::empty());
+    sidebar.set_selected(&"Layouts");
+    fill.mouseEntered(&event);
+    assert!(layer.opacity() > 0.0 && layer.opacity() < 1.0);
+    assert_eq!(table.selectedRow(), 1);
+    assert!(fill.hitTest(CGPoint::new(30.0, 12.0)).is_none());
+    sidebar.set_selected(&"General");
+    fill.mouseExited(&event);
+    assert_eq!(layer.opacity(), 1.0);
+    sidebar.set_selected(&"Layouts");
+    assert_eq!(layer.opacity(), 0.0);
+    fill.mouseEntered(&event);
+    sidebar.set_hidden(true);
+    assert_eq!(layer.opacity(), 0.0);
+    window.close();
+}
+
+fn settings_motion_preserves_immediate_state(ui: &Ui) {
+    let host = Rc::new(PageHost::new(ui));
+    let preview = Rc::new(LayoutPreview::selectable(ui, CGSize::new(64.0, 40.0)));
+    let first = Rc::new(SettingsPage::new(ui, "").section(preview.clone()));
+    let second = Rc::new(SettingsPage::new(ui, "Second"));
+    let window = Window::new(ui).content(host.clone());
+    host.set_cached_page(first.clone());
+    let layer = preview.ns_view().layer().unwrap();
+    let ring = unsafe { layer.sublayers() }.unwrap().objectAtIndex(0);
+    let fading = |layer: &objc2_quartz_core::CALayer| unsafe {
+        layer.animationForKey(&NSString::from_str("cgs.fade")).is_some()
+    };
+    preview.set_selected(true);
+    assert_eq!(ring.opacity(), 1.0);
+    assert!(!fading(&ring), "hidden windows apply changes immediately");
+    window.ns_window().orderFrontRegardless();
+    let animated = !objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .accessibilityDisplayShouldReduceMotion();
+    let surface = host.ns_view().layer().unwrap();
+    assert!(!fading(&surface), "the first page should never fade");
+    preview.set_selected(false);
+    assert_eq!(ring.opacity(), 0.0);
+    let event = event(0, "", Modifiers::empty());
+    preview.ns_view().mouseEntered(&event);
+    assert!(ring.opacity() > 0.0 && ring.opacity() < 1.0);
+    preview.set_selected(true);
+    preview.ns_view().mouseExited(&event);
+    assert_eq!(ring.opacity(), 1.0, "selection survives pointer exit");
+    host.set_cached_page(second.clone());
+    assert_eq!(fading(&surface), animated);
+    assert!(first.ns_view().isHidden());
+    assert_eq!(surface.opacity(), 1.0);
+    preview.set_selected(false);
+    assert!(!fading(&ring), "parked pages skip motion");
+    host.set_cached_page(first.clone());
+    assert!(second.ns_view().isHidden());
+    assert!(!first.ns_view().isHidden());
+    window.close();
+}
+
 fn thumbnail_pickers_are_one_radio_group(ui: &Ui) {
     let selections = Rc::new(RefCell::new(Vec::new()));
     let activations = Rc::new(RefCell::new(Vec::new()));
@@ -2220,6 +2362,10 @@ fn main() {
         popup_callback_can_rebuild_sections(&ui);
         row_visibility_hides_a_row_with_its_divider(&ui);
         symbol_segments_name_each_choice(&ui);
+        preview_reordering_preserves_window_identity(&ui);
+        header_and_list_hover_are_local(&ui);
+        settings_hover_keeps_selection_and_hit_targets(&ui);
+        settings_motion_preserves_immediate_state(&ui);
         thumbnail_pickers_are_one_radio_group(&ui);
         numeric_fields_reject_invalid_commits(&ui);
         tables_materialize_only_the_viewport(&ui, false);

@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::{NSArray, NSString};
 
@@ -13,6 +13,7 @@ use crate::ui::bridge::ActionTarget;
 use crate::ui::view::{NativeControl, NativeView};
 
 pub(crate) fn header_menu_style(button: &NSPopUpButton) {
+    crate::ui::view::HoverHighlight::toolbar(button);
     button.setControlSize(NSControlSize::Regular);
     button.setBezelStyle(action_button_bezel());
     button.setFont(Some(&crate::ui::style::Font::body()));
@@ -35,7 +36,6 @@ enum PopupStyle {
 pub(crate) struct PopupState {
     style: std::cell::Cell<PopupStyle>,
     hovered: std::cell::Cell<bool>,
-    tracking: std::cell::RefCell<Option<Retained<NSTrackingArea>>>,
 }
 define_class!(
     #[unsafe(super(NSPopUpButton))]
@@ -54,39 +54,36 @@ define_class!(
             }
             size
         }
-        #[unsafe(method(updateTrackingAreas))]
-        fn update_tracking(&self) {
-            unsafe { let _: () = msg_send![super(self), updateTrackingAreas]; }
-            if self.ivars().tracking.borrow().is_some() { return; }
-            let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(
-                NSTrackingArea::alloc(), crate::ui::CGRect::ZERO,
-                NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect,
-                Some(self), None,
-            ) };
-            self.addTrackingArea(&area);
-            *self.ivars().tracking.borrow_mut() = Some(area);
-        }
         #[unsafe(method(mouseEntered:))]
-        fn mouse_entered(&self, _event: &NSEvent) {
-            self.ivars().hovered.set(true);
-            NSView::setNeedsDisplay(self, true);
-        }
+        fn entered(&self, _: &NSEvent) { self.hover(true); }
         #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) {
-            self.ivars().hovered.set(false);
-            NSView::setNeedsDisplay(self, true);
+        fn exited(&self, _: &NSEvent) { self.hover(false); }
+        #[unsafe(method(viewDidHide))]
+        fn hidden(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidHide]; }
+            self.hover(false);
         }
         #[unsafe(method(drawRect:))]
         fn draw(&self, dirty: crate::ui::CGRect) {
             let style = self.ivars().style.get();
+            if style != PopupStyle::Standard {
+                let bounds = self.bounds();
+                let inline = style == PopupStyle::Inline;
+                let hovered = self.ivars().hovered.get() && self.isEnabled();
+                let size = if inline { 16.0 } else { 20.0 };
+                let width = if hovered && !inline { bounds.size.width } else { size };
+                let rect = crate::ui::CGRect::new(
+                    crate::ui::CGPoint::new(bounds.size.width - width, (bounds.size.height - size) / 2.0),
+                    crate::ui::CGSize::new(width, size),
+                );
+                let alpha = if !inline { 0.09 } else if hovered { 0.11 } else { 0.05 };
+                NSColor::labelColor().colorWithAlphaComponent(alpha).setFill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, size / 2.0, size / 2.0).fill();
+            }
+            unsafe { let _: () = msg_send![super(self), drawRect: dirty]; }
             if style == PopupStyle::Inline {
-                unsafe { let _: () = msg_send![super(self), drawRect: dirty]; }
                 let bounds = self.bounds();
                 let (x, y) = (bounds.size.width - 8.0, bounds.size.height / 2.0);
-                let circle = crate::ui::CGRect::new(crate::ui::CGPoint::new(x - 8.0, y - 8.0), crate::ui::CGSize::new(16.0, 16.0));
-                let hovered = self.ivars().hovered.get() && self.isEnabled();
-                NSColor::labelColor().colorWithAlphaComponent(if hovered { 0.11 } else { 0.05 }).setFill();
-                NSBezierPath::bezierPathWithOvalInRect(circle).fill();
                 let chevrons = NSBezierPath::bezierPath();
                 for direction in [-1.0, 1.0] {
                     chevrons.moveToPoint(crate::ui::CGPoint::new(x - 2.5, y + direction * 1.5));
@@ -98,42 +95,25 @@ define_class!(
                 chevrons.setLineJoinStyle(NSLineJoinStyle::Round);
                 NSColor::labelColor().colorWithAlphaComponent(if self.isEnabled() { 0.75 } else { 0.3 }).setStroke();
                 chevrons.stroke();
-                return;
             }
-            if style != PopupStyle::Standard {
-                let bounds = self.bounds();
-                let size = 20.0;
-                let circle = crate::ui::CGRect::new(
-                    crate::ui::CGPoint::new(bounds.size.width - size, (bounds.size.height - size) / 2.0),
-                    crate::ui::CGSize::new(size, size),
-                );
-                let hovered = self.ivars().hovered.get() && self.isEnabled();
-                NSColor::labelColor().colorWithAlphaComponent(0.09).setFill();
-                if hovered {
-                    let capsule = crate::ui::CGRect::new(
-                        crate::ui::CGPoint::new(0.0, (bounds.size.height - size) / 2.0),
-                        crate::ui::CGSize::new(bounds.size.width, size),
-                    );
-                    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(capsule, size / 2.0, size / 2.0).fill();
-                } else {
-                    NSBezierPath::bezierPathWithOvalInRect(circle).fill();
-                }
-
-            }
-            unsafe { let _: () = msg_send![super(self), drawRect: dirty]; }
         }
     }
 );
 impl SettingsPopup {
     pub(crate) fn settings_style(&self) {
-        // SettingsRow also applies this to nested controls; preserve explicit inline styling.
-        if self.ivars().style.get() != PopupStyle::Inline {
+        if self.ivars().style.get() == PopupStyle::Standard {
             self.ivars().style.set(PopupStyle::Settings);
+            crate::ui::view::track_hover(self);
+            self.setBordered(false);
+            self.setControlSize(NSControlSize::Regular);
+            self.invalidateIntrinsicContentSize();
         }
-        self.setBordered(false);
-        self.setControlSize(NSControlSize::Regular);
-        self.invalidateIntrinsicContentSize();
-        NSView::setNeedsDisplay(self, true);
+    }
+
+    fn hover(&self, hovered: bool) {
+        if self.ivars().hovered.replace(hovered) != hovered {
+            NSView::setNeedsDisplay(self, true);
+        }
     }
 }
 
@@ -148,7 +128,7 @@ impl Popup {
     pub fn new(ui: &Ui) -> Self {
         let native: Retained<SettingsPopup> = unsafe {
             msg_send![
-                super(SettingsPopup::alloc(ui.mtm()).set_ivars(PopupState::default())),
+                super(SettingsPopup::alloc(ui.mtm()).set_ivars(Default::default())),
                 init
             ]
         };
@@ -174,18 +154,7 @@ impl Popup {
             .ns_menu_item()
             .setImage(crate::ui::image::Symbol::named("ellipsis").as_deref());
         menu.ns_menu().insertItem_atIndex(header.ns_menu_item(), 0);
-        let mut popup = Self::new(ui);
-        popup.native.setPullsDown(true);
-        if let Some(cell) =
-            popup.native.cell().and_then(|cell| cell.downcast::<NSPopUpButtonCell>().ok())
-        {
-            cell.setArrowPosition(NSPopUpArrowPosition::NoArrow);
-        }
-        popup.native.setMenu(Some(menu.ns_menu()));
-        popup.native.setControlSize(NSControlSize::Small);
-        popup.accessibility_label(label);
-        popup.menu = Some(menu);
-        popup
+        Self::toolbar_menu(ui, label, menu)
     }
 
     /// Native pull-down menu for toolbar filters that have no placeholder row.
@@ -212,15 +181,16 @@ impl Popup {
         self
     }
 
-    /// Compact command parameter with a close chevron and chevron-only hover feedback.
+    /// Compact command parameter with a small, independently highlighted chevron.
     pub fn inline_style(self) -> Self {
         if let Some(native) = self.native.downcast_ref::<SettingsPopup>() {
+            native.settings_style();
             native.ivars().style.set(PopupStyle::Inline);
             native.setAlignment(NSTextAlignment::Left);
             if let Some(cell) = native.cell().and_then(|cell| cell.downcast::<NSPopUpButtonCell>().ok()) {
                 cell.setArrowPosition(NSPopUpArrowPosition::NoArrow);
             }
-            native.settings_style();
+            native.invalidateIntrinsicContentSize();
         }
         self
     }

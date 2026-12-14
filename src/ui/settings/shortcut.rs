@@ -235,13 +235,10 @@ impl ShortcutPresentation {
         field.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, unsafe { NSFontWeightRegular })));
     }
     pub fn summary(ui: &Ui, text: &str) -> Button {
-        let button = Button::new(ui, text).borderless();
+        let button = Button::new(ui, text).accessory();
         let native = button.ns_button();
         native.setImage(crate::ui::image::Symbol::named("chevron.down").as_deref());
         native.setImagePosition(NSCellImagePosition::ImageTrailing);
-        native.setBezelStyle(NSBezelStyle::AccessoryBar);
-        native.setBordered(true);
-        native.setShowsBorderOnlyWhileMouseInside(true);
         native.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         if let Some(cell) = native.cell() { cell.setLineBreakMode(NSLineBreakMode::ByTruncatingTail); }
         button.tooltip(text);
@@ -298,6 +295,8 @@ impl ShortcutPresentation {
             cell.setMenuItem(Some(display.ns_menu_item()));
         }
         native.setBordered(false);
+        crate::ui::view::HoverHighlight::toolbar(native);
+        crate::ui::view::HoverHighlight::toolbar(add.ns_button());
         native.setAlignment(NSTextAlignment::Center);
         management.width(36.0);
         management.height(36.0);

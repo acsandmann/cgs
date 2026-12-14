@@ -23,10 +23,10 @@ impl SettingsGroup {
     pub fn new(ui: &Ui) -> Self {
         let grid = Rc::new(Grid::new(ui).spacing(11.0, 24.0));
         let surface = GroupBox::with_insets(ui, grid.clone(), Insets {
-            top: 11.5,
-            left: 10.0,
-            bottom: 9.0,
-            right: 10.0,
+            top: 11.0,
+            left: 12.0,
+            bottom: 11.0,
+            right: 12.0,
         });
         Self {
             surface: Some(surface),
@@ -175,7 +175,7 @@ impl Section {
             HStack::new(ui)
                 .insets(Insets {
                     top: 0.0,
-                    left: 10.0,
+                    left: 12.0,
                     bottom: 0.0,
                     right: 0.0,
                 })
