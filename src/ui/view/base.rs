@@ -209,9 +209,15 @@ define_class!(
     }
 );
 
+pub(crate) fn row_hover(view: &NSView, hovered: bool) {
+    if let Some(layer) = view.layer() {
+        crate::ui::motion::set_opacity(view, &layer, if hovered { 0.7 } else { 0.0 });
+    }
+}
+
 struct CardSurface {
     edges: Cell<u8>,
-    fill: fn() -> Retained<NSColor>,
+    highlight: bool,
 }
 
 define_class!(
@@ -221,6 +227,17 @@ define_class!(
     #[ivars = CardSurface]
     struct SettingsCardView;
     impl SettingsCardView {
+        #[unsafe(method(mouseEntered:))]
+        fn entered(&self, _: &objc2_app_kit::NSEvent) { row_hover(self, true); }
+        #[unsafe(method(mouseExited:))]
+        fn exited(&self, _: &objc2_app_kit::NSEvent) { row_hover(self, false); }
+        #[unsafe(method(viewDidHide))]
+        fn hidden(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidHide]; }
+            use objc2::DefinedClass;
+            if self.ivars().highlight { row_hover(self, false); }
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw(&self, _: crate::ui::CGRect) {
             use objc2::DefinedClass;
@@ -231,7 +248,12 @@ define_class!(
             if self.ivars().edges.get() & 2 == 0 { shape.origin.y -= radius; shape.size.height += radius; }
             NSGraphicsContext::saveGraphicsState_class();
             NSBezierPath::bezierPathWithRect(bounds).addClip();
-            (self.ivars().fill)().setFill();
+            let fill = if self.ivars().highlight {
+                NSColor::quaternarySystemFillColor()
+            } else {
+                NSColor::controlBackgroundColor()
+            };
+            fill.setFill();
             NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, radius, radius).fill();
             NSGraphicsContext::restoreGraphicsState_class();
         }
@@ -299,13 +321,21 @@ impl View {
 
     /// Adaptive card fill for view-based collection cells.
     pub fn settings_card(ui: &Ui) -> Self {
-        Self::card_surface(ui, NSColor::controlBackgroundColor)
+        Self::card_surface(ui, false)
     }
 
-    pub(crate) fn card_surface(ui: &Ui, fill: fn() -> Retained<NSColor>) -> Self {
+    pub(crate) fn row_highlight(ui: &Ui) -> Self {
+        let view = Self::card_surface(ui, true);
+        view.native.setWantsLayer(true);
+        view.native.setAccessibilityElement(false);
+        row_hover(&view.native, false);
+        view
+    }
+
+    fn card_surface(ui: &Ui, highlight: bool) -> Self {
         let native: Retained<SettingsCardView> = unsafe {
             msg_send![
-                super(SettingsCardView::alloc(ui.mtm()).set_ivars(CardSurface { edges: Cell::new(0), fill })),
+                super(SettingsCardView::alloc(ui.mtm()).set_ivars(CardSurface { edges: Cell::new(0), highlight })),
                 init
             ]
         };

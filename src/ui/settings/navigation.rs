@@ -144,6 +144,7 @@ impl<T: Clone + PartialEq + 'static> SettingsNavigation<T> {
         let native = table.ns_table_view();
         // Plain tables do not add the source-list indentation around our own inset.
         native.setStyle(NSTableViewStyle::Plain);
+        native.setAllowsEmptySelection(false);
         native.setSelectionHighlightStyle(NSTableViewSelectionHighlightStyle::None);
         native.setIntercellSpacing(CGSize::new(0.0, 0.0));
         native.setBackgroundColor(&NSColor::clearColor());

@@ -1,6 +1,6 @@
 [package]
 name = "cgs"
-version = "0.7.0"
+version = "0.7.1"
 description = "Modular macOS APIs for AppKit, SkyLight, Core Animation and screen capture"
 license = "GPL-3.0"
 edition = "2024"

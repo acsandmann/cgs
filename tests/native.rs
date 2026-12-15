@@ -1947,6 +1947,8 @@ fn settings_hover_keeps_selection_and_hit_targets(ui: &Ui) {
     assert_eq!(table.selectedRow(), 1);
     assert!(fill.hitTest(CGPoint::new(30.0, 12.0)).is_none());
     sidebar.set_selected(&"General");
+    unsafe { table.deselectAll(None) };
+    assert_eq!(table.selectedRow(), 0, "blank space must keep the active destination");
     fill.mouseExited(&event);
     assert_eq!(layer.opacity(), 1.0);
     sidebar.set_selected(&"Layouts");

@@ -46,9 +46,7 @@ impl SettingsListCell {
     // Keep the card continuous across rows, including during native selection and drag.
     fn hover(&self, hovered: bool) {
         let cell = self.ivars();
-        if let Some(layer) = cell.highlight.ns_view().layer() {
-            crate::ui::motion::set_opacity(self, &layer, if hovered { 0.7 } else { 0.0 });
-        }
+        crate::ui::view::row_hover(cell.highlight.ns_view(), hovered);
         let tint = if hovered { NSColor::controlAccentColor() } else { NSColor::secondaryLabelColor() };
         if let Some(chevron) = &cell.chevron {
             chevron.setContentTintColor(Some(&tint));
@@ -131,15 +129,6 @@ impl SettingsListCell {
         if let Some(button) = &button {
             row = row.push(button.clone());
         }
-        let highlight = {
-            let view = View::card_surface(ui, NSColor::quaternarySystemFillColor);
-            view.ns_view().setWantsLayer(true);
-            view.ns_view().setAccessibilityElement(false);
-            if let Some(layer) = view.ns_view().layer() {
-                layer.setOpacity(0.0);
-            }
-            view
-        };
         let native: Retained<Self> = unsafe {
             msg_send![
                 super(Self::alloc(ui.mtm()).set_ivars(SettingsCellContent {
@@ -150,7 +139,7 @@ impl SettingsListCell {
                     icon,
                     chevron,
                     button,
-                    highlight,
+                    highlight: View::row_highlight(ui),
                     divider: crate::ui::layout::Divider::new(ui),
                     index,
                 })),
@@ -314,7 +303,7 @@ impl<T: 'static> SettingsList<T> {
         table.ns_table_view().setStyle(NSTableViewStyle::Plain);
         table.ns_table_view().setHeaderView(None);
         table.ns_table_view().setIntercellSpacing(crate::ui::CGSize::ZERO);
-        table.ns_table_view().setRowHeight(48.0);
+        table.ns_table_view().setRowHeight(crate::ui::view::Metrics::LIST_ROW_HEIGHT);
         table.ns_table_view().setBackgroundColor(&NSColor::clearColor());
         table.ns_scroll_view().setDrawsBackground(false);
         let surface = crate::ui::layout::GroupBox::with_insets(

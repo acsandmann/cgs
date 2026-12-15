@@ -8,7 +8,7 @@ use crate::ui::controls::{Button, Popup};
 use crate::ui::input::{KeyRecorder, SearchField};
 use crate::ui::layout::{HStack, VStack, uniform_insets};
 use crate::ui::text::{Caption, Label, SectionTitle, SecondaryLabel};
-use crate::ui::view::{NativeView, View};
+use crate::ui::view::{Metrics, NativeView, View};
 
 pub struct PickerAction {
     pub group: String,
@@ -158,7 +158,7 @@ impl ShortcutPresentation {
         View::settings_background(ui).content(content, uniform_insets(0.0))
     }
     pub fn list<T: 'static>(ui: &Ui) -> Table<T> {
-        let table = Table::new(ui).column("shortcut", "", 0.0).row_heights(|_| 40.0);
+        let table = Table::new(ui).column("shortcut", "", 0.0).row_heights(|_| Metrics::LIST_ROW_HEIGHT);
         Self::table(&table);
         table
     }
@@ -318,8 +318,15 @@ pub struct ShortcutRow {
     pub view: Rc<View>,
     pub cell: View,
     pub divider: Rc<HStack>,
+    highlight: Rc<View>,
 }
 impl ShortcutRow {
+    pub fn set_group_position(&self, first: bool, last: bool, starts_action: bool) {
+        self.view.set_card_edges(first, last);
+        self.highlight.set_card_edges(first, last);
+        self.divider.set_hidden(first || !starts_action);
+    }
+
     pub fn new(ui: &Ui, name: Rc<Label>, parameter: Option<Box<dyn NativeView>>, recorder: &Rc<KeyRecorder>, another: Button,
         parameter_error: impl NativeView, error: impl NativeView, conflicts: impl NativeView) -> Self {
         ShortcutPresentation::flexible(&*name);
@@ -338,16 +345,27 @@ impl ShortcutRow {
             parameter.max_width(180.0);
             line.add(parameter);
         }
-        line.add(controls); line.min_height(40.0);
+        line.add(controls); line.min_height(Metrics::LIST_ROW_HEIGHT);
         ShortcutPresentation::flexible(&parameter_error); ShortcutPresentation::flexible(&error);
         let errors = VStack::new(ui).spacing(2.0)
             .insets(Insets { top: 0.0, left: 12.0, bottom: 0.0, right: 12.0 }).push(parameter_error).push(error);
-        let divider = Rc::new(HStack::new(ui).insets(Insets { top: 2.0, left: 12.0, bottom: 2.0, right: 12.0 })
+        let divider = Rc::new(HStack::new(ui).insets(Insets { top: 0.0, left: 12.0, bottom: 0.0, right: 12.0 })
             .push(crate::ui::layout::Divider::new(ui)));
-        let content = VStack::new(ui).spacing(0.0).push(divider.clone()).push(line).push(errors).push(conflicts);
-        let view = Rc::new(View::settings_card(ui).content(content, uniform_insets(0.0)));
+        let content = VStack::new(ui).spacing(0.0).push(line).push(errors).push(conflicts);
+        let highlight = Rc::new(View::row_highlight(ui));
+        crate::ui::view::track_hover(highlight.ns_view());
+        let view = Rc::new(View::settings_card(ui)
+            .content(highlight.clone(), uniform_insets(0.0))
+            .content(content, uniform_insets(0.0)));
         let cell = ShortcutPresentation::pane_item(ui, view.clone());
-        Self { view, cell, divider }
+        // Overlay the separator so every binding has the same height.
+        view.ns_view().addSubview(divider.ns_view());
+        let line = divider.ns_view();
+        line.topAnchor().constraintEqualToAnchor(&view.ns_view().topAnchor()).setActive(true);
+        line.leadingAnchor().constraintEqualToAnchor(&view.ns_view().leadingAnchor()).setActive(true);
+        line.trailingAnchor().constraintEqualToAnchor(&view.ns_view().trailingAnchor()).setActive(true);
+        divider.height(1.0);
+        Self { view, cell, divider, highlight }
     }
 }
 
