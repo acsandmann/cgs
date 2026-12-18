@@ -4,9 +4,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::LazyLock;
 
-use objc2::MainThreadOnly;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSButton, NSCellImagePosition, NSControl, NSTableViewStyle, NSView};
+use objc2::{MainThreadOnly, Message};
+use objc2_app_kit::{
+    NSBox, NSButton, NSCellImagePosition, NSColor, NSControl, NSLineBreakMode, NSTableViewStyle,
+    NSView,
+};
 use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
 
 use crate::ui::Ui;
@@ -14,9 +17,9 @@ use crate::ui::collection::Table;
 use crate::ui::controls::{Button, Popup};
 use crate::ui::image::Symbol;
 use crate::ui::input::SearchField;
-use crate::ui::layout::{HStack, VStack, uniform_insets};
+use crate::ui::layout::{GroupBox, HStack, VStack, uniform_insets};
 use crate::ui::text::Caption;
-use crate::ui::view::{NativeControl, NativeView, WeakView};
+use crate::ui::view::{HoverHighlight, NativeControl, NativeView, WeakView};
 use crate::ui::window::Popover;
 
 const COLUMNS: usize = 8;
@@ -194,18 +197,24 @@ fn browser(ui: Ui, current: &str, reset: &str, choose: Choose) -> (Rc<Popover>, 
                     let Some(image) = Symbol::named(name) else { continue };
                     let value = name.clone();
                     let click = pick.clone();
-                    let button = Button::new(&ui, "");
-                    button.ns_button().setImage(Some(&image));
-                    button.ns_button().setImagePosition(NSCellImagePosition::ImageOnly);
+                    let button = Button::new(&ui, "").push();
+                    let native = button.ns_button();
+                    native.setImage(Some(&image));
+                    native.setImagePosition(NSCellImagePosition::ImageOnly);
                     button.width(36.0);
                     button.height(36.0);
                     button.tooltip(name);
                     button.accessibility_label(name);
-                    let button = if *name == current {
-                        button.push()
-                    } else {
-                        button.borderless()
-                    };
+                    native.setBordered(false);
+                    HoverHighlight::install(native, uniform_insets(1.0));
+                    if *name == current {
+                        native.setContentTintColor(Some(&NSColor::controlAccentColor()));
+                        for view in native.subviews() {
+                            if let Some(highlight) = view.downcast_ref::<HoverHighlight>() {
+                                highlight.select(true);
+                            }
+                        }
+                    }
                     row = row.push(button.on_click(move || click(value.to_string())));
                 }
                 Box::new(row.spacer(&ui))
@@ -261,7 +270,7 @@ fn browser(ui: Ui, current: &str, reset: &str, choose: Choose) -> (Rc<Popover>, 
     let footer = HStack::new(&ui)
         .push(count)
         .spacer(&ui)
-        .push(Button::new(&ui, reset).push().on_click(move || select(String::new())));
+        .push(Button::new(&ui, reset).accessory().on_click(move || select(String::new())));
     let content = content.push(grid).push(footer);
     content.width(370.0);
     let popover = Rc::new(Popover::new(&ui, content));
@@ -273,14 +282,29 @@ fn browser(ui: Ui, current: &str, reset: &str, choose: Choose) -> (Rc<Popover>, 
 /// Selection is represented by the system symbol name. Clearing the selection emits None.
 pub struct SymbolPicker {
     button: Button,
+    field: GroupBox,
     value: Rc<RefCell<String>>,
     reset: Rc<RefCell<String>>,
 }
 
 impl SymbolPicker {
     pub fn new(ui: &Ui) -> Self {
+        let button = Button::new(ui, "Choose Symbol…").push();
+        let native = button.ns_button();
+        native.setBordered(false);
+        native.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        native.setImageHugsTitle(true);
+        native.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        HoverHighlight::install(native, uniform_insets(0.0));
+        let field = GroupBox::with_insets(ui, button.ns_view().retain(), uniform_insets(0.0));
+        let surface = field.ns_view().downcast_ref::<NSBox>().unwrap();
+        surface.setCornerRadius(7.0);
+        surface.setFillColor(&NSColor::quaternarySystemFillColor());
+        field.width(160.0);
+        field.height(26.0);
         Self {
-            button: Button::new(ui, "Choose Symbol…"),
+            button,
+            field,
             value: Rc::default(),
             reset: Rc::new(RefCell::new("Clear".into())),
         }
@@ -292,14 +316,15 @@ impl SymbolPicker {
     }
 
     pub fn on_change(mut self, change: impl Fn(Option<String>) + 'static) -> Self {
-        let anchor = WeakView::new(&self.button);
+        let anchor = WeakView::new(&self.field);
         let value = self.value.clone();
         let reset = self.reset.clone();
         let current = value.clone();
         let button = objc2::rc::Weak::new(self.button.ns_button());
+        let surface = WeakView::new(&self.field);
         let choose: Choose = Rc::new(move |name| {
-            if let Some(button) = button.load() {
-                display(&button, &name);
+            if let (Some(button), Some(field)) = (button.load(), surface.load()) {
+                display(&button, &field, &name);
             }
             current.replace(name.clone());
             change((!name.is_empty()).then_some(name));
@@ -321,14 +346,21 @@ impl SymbolPicker {
         let name = name.unwrap_or_default();
         if *self.value.borrow() != name {
             self.value.replace(name.to_owned());
-            display(self.ns_button(), name);
+            display(self.ns_button(), self.ns_view(), name);
         }
     }
 
     pub fn ns_button(&self) -> &NSButton { self.button.ns_button() }
 }
 
-fn display(button: &NSButton, name: &str) {
+fn display(button: &NSButton, field: &NSView, name: &str) {
+    let fill = if name.is_empty() {
+        NSColor::quaternarySystemFillColor()
+    } else {
+        NSColor::tertiarySystemFillColor()
+    };
+    field.downcast_ref::<NSBox>().unwrap().setFillColor(&fill);
+    button.setToolTip((!name.is_empty()).then(|| NSString::from_str(name)).as_deref());
     button.setTitle(&NSString::from_str(if name.is_empty() {
         "Choose Symbol…"
     } else {
@@ -344,7 +376,9 @@ fn display(button: &NSButton, name: &str) {
 }
 
 impl NativeView for SymbolPicker {
-    fn ns_view(&self) -> &NSView { self.button.ns_view() }
+    fn ns_view(&self) -> &NSView { self.field.ns_view() }
+
+    fn accessibility_label(&self, label: &str) { self.button.accessibility_label(label); }
 }
 impl NativeControl for SymbolPicker {
     fn ns_control(&self) -> &NSControl { self.button.ns_control() }
