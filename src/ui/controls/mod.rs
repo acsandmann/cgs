@@ -13,6 +13,7 @@ mod number;
 mod path_field;
 mod selection;
 mod slider;
+mod symbol_picker;
 mod thumbnail_picker;
 mod toggle;
 
@@ -28,5 +29,6 @@ pub use number::*;
 pub use path_field::*;
 pub use selection::*;
 pub use slider::*;
+pub use symbol_picker::*;
 pub use thumbnail_picker::*;
 pub use toggle::*;
