@@ -7,20 +7,22 @@ use std::sync::LazyLock;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSBox, NSButton, NSCellImagePosition, NSColor, NSControl, NSLineBreakMode, NSTableViewStyle,
+    NSBox, NSButton, NSCellImagePosition, NSColor, NSControl, NSFontWeightMedium,
+    NSImageSymbolConfiguration, NSLineBreakMode, NSSearchField, NSTableViewStyle, NSTextAlignment,
     NSView,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
 
-use crate::ui::Ui;
+use crate::ui::bridge::ActionTarget;
 use crate::ui::collection::Table;
 use crate::ui::controls::{Button, Popup};
 use crate::ui::image::Symbol;
 use crate::ui::input::SearchField;
-use crate::ui::layout::{GroupBox, HStack, VStack, uniform_insets};
+use crate::ui::layout::{Divider, GroupBox, HStack, VStack, uniform_insets};
 use crate::ui::text::Caption;
-use crate::ui::view::{HoverHighlight, NativeControl, NativeView, WeakView};
+use crate::ui::view::{HoverHighlight, NativeControl, NativeView, View, WeakView};
 use crate::ui::window::Popover;
+use crate::ui::{CGSize, Ui};
 
 const COLUMNS: usize = 8;
 const COMMON: &[&str] = &[
@@ -159,7 +161,10 @@ static CATALOG: LazyLock<Vec<Entry>> = LazyLock::new(catalog);
 // that AppKit recognizes even when it is absent from the catalog.
 fn matches<'a>(entries: &'a [Entry], query: &str, group: usize) -> Vec<Cow<'a, str>> {
     let query = query.trim().to_lowercase();
-    let words: Vec<_> = query.split([' ', '.']).filter(|s| !s.is_empty()).collect();
+    let words: Vec<_> = query
+        .split(|c: char| c.is_whitespace() || c == '.')
+        .filter(|s| !s.is_empty())
+        .collect();
     let mut names = Vec::new();
     let exact = group == 0 && !query.is_empty() && Symbol::named(&query).is_some();
     if exact {
@@ -172,6 +177,10 @@ fn matches<'a>(entries: &'a [Entry], query: &str, group: usize) -> Vec<Cow<'a, s
         {
             names.push(Cow::Borrowed(entry.name.as_str()));
         }
+    }
+    if let Some(first) = words.first() {
+        // Keep exact names first, then prefixes, then matches within longer names.
+        names.sort_by_key(|name| (name != &query, !name.starts_with(first), name.len()));
     }
     names
 }
@@ -189,16 +198,26 @@ fn browser(ui: Ui, current: &str, reset: &str, choose: Choose) -> (Rc<Popover>, 
     };
     let pick = select.clone();
     let current = current.to_owned();
+    let selected = current.clone();
+    let metrics = NSImageSymbolConfiguration::configurationWithPointSize_weight(17.0, unsafe {
+        NSFontWeightMedium
+    });
     let grid = Rc::new(
         Table::new(&ui).column("symbols", "", 328.0).selectable(|_| false).cells(
             move |names: &Vec<Cow<'static, str>>, _| {
-                let mut row = HStack::new(&ui).spacing(4.0);
+                let mut row = HStack::new(&ui).spacing(4.0).insets(crate::ui::Insets {
+                    left: 4.0,
+                    right: 4.0,
+                    ..uniform_insets(0.0)
+                });
                 for name in names {
                     let Some(image) = Symbol::named(name) else { continue };
                     let value = name.clone();
                     let click = pick.clone();
                     let button = Button::new(&ui, "").push();
                     let native = button.ns_button();
+                    native.setSymbolConfiguration(Some(&metrics));
+                    native.setContentTintColor(Some(&NSColor::textColor()));
                     native.setImage(Some(&image));
                     native.setImagePosition(NSCellImagePosition::ImageOnly);
                     button.width(36.0);
@@ -206,16 +225,21 @@ fn browser(ui: Ui, current: &str, reset: &str, choose: Choose) -> (Rc<Popover>, 
                     button.tooltip(name);
                     button.accessibility_label(name);
                     native.setBordered(false);
-                    HoverHighlight::install(native, uniform_insets(1.0));
-                    if *name == current {
-                        native.setContentTintColor(Some(&NSColor::controlAccentColor()));
-                        for view in native.subviews() {
-                            if let Some(highlight) = view.downcast_ref::<HoverHighlight>() {
-                                highlight.select(true);
-                            }
-                        }
+                    let button = button.on_click(move || click(value.to_string()));
+                    if *name == selected {
+                        let tile = GroupBox::with_insets(&ui, button, uniform_insets(0.0));
+                        let surface = tile.ns_view().downcast_ref::<NSBox>().unwrap();
+                        let accent = NSColor::controlAccentColor();
+                        surface.setCornerRadius(8.0);
+                        surface.setFillColor(&accent.colorWithAlphaComponent(0.12));
+                        surface.setBorderColor(&accent.colorWithAlphaComponent(0.6));
+                        surface.setBorderWidth(1.0);
+                        row = row.push(tile);
+                    } else {
+                        let tile = View::new(&ui);
+                        HoverHighlight::install(tile.ns_view(), uniform_insets(0.0));
+                        row = row.push(tile.content(button, uniform_insets(0.0)));
                     }
-                    row = row.push(button.on_click(move || click(value.to_string())));
                 }
                 Box::new(row.spacer(&ui))
             },
@@ -223,20 +247,30 @@ fn browser(ui: Ui, current: &str, reset: &str, choose: Choose) -> (Rc<Popover>, 
     );
     grid.ns_table_view().setHeaderView(None);
     grid.ns_table_view().setStyle(NSTableViewStyle::Plain);
-    grid.ns_table_view().setRowHeight(40.0);
+    grid.ns_table_view().setBackgroundColor(&NSColor::clearColor());
+    grid.ns_table_view().setIntercellSpacing(CGSize::new(0.0, 4.0));
+    grid.ns_table_view().setRowHeight(36.0);
     grid.ns_scroll_view().setDrawsBackground(false);
-    grid.height(252.0);
-    let count = Rc::new(Caption::single_line(&ui, ""));
-    let status = count.clone();
+    grid.height(240.0);
+    let message = Caption::single_line(&ui, "No matching symbols");
+    message.ns_text_field().setAlignment(NSTextAlignment::Center);
+    let empty = Rc::new(VStack::new(&ui).spacer(&ui).push(message).spacer(&ui));
+    let results = View::new(&ui)
+        .content(grid.clone(), uniform_insets(0.0))
+        .content(empty.clone(), uniform_insets(0.0));
     let refresh = {
         let grid = grid.clone();
         move |query: &str, group| {
-            let names = matches(&CATALOG, query, group);
-            status.set_text(&match names.len() {
-                0 => "No matching symbols".into(),
-                1 => "1 symbol".into(),
-                n => format!("{n} symbols"),
-            });
+            let mut names = matches(&CATALOG, query, group);
+            if query.trim().is_empty()
+                && group == 0
+                && !current.is_empty()
+                && Symbol::named(&current).is_some()
+            {
+                names.retain(|name| *name != current);
+                names.insert(0, Cow::Owned(current.clone()));
+            }
+            empty.set_hidden(!names.is_empty());
             grid.set_rows(names.chunks(COLUMNS).map(<[_]>::to_vec).collect());
             if !names.is_empty() {
                 grid.scroll_to(0);
@@ -253,26 +287,44 @@ fn browser(ui: Ui, current: &str, reset: &str, choose: Choose) -> (Rc<Popover>, 
             .on_change(move |q| update(&q, filter.get())),
     );
     search.accessibility_label("Search symbols");
-    let field = search.clone();
-    let mut content =
-        VStack::new(&ui).spacing(10.0).insets(uniform_insets(14.0)).push(search.clone());
+    // Return chooses the first result. Editing or clearing the search never commits.
+    let submit = ActionTarget::new(&ui);
+    let accept = select.clone();
+    submit.set(move |sender| {
+        if let Some(field) = sender.downcast_ref::<NSSearchField>()
+            && !field.stringValue().to_string().trim().is_empty()
+            && let Some(row) = grid.row(0)
+            && let Some(first) = row.iter().find(|name| Symbol::named(name).is_some())
+        {
+            accept(first.to_string());
+        }
+    });
+    search.ns_search_field().setSendsWholeSearchString(true);
+    submit.attach(search.ns_search_field());
+    let mut footer = HStack::new(&ui);
     if CATALOG.iter().any(|entry| entry.groups != 0) {
+        let field = search.clone();
         let groups = Popup::new(&ui)
-            .settings_style()
+            .inline_style()
             .items(GROUPS.iter().map(|(title, _)| *title))
             .on_change(move |index| {
                 group.set(index);
                 refresh(&field.get_value(), index);
             });
         groups.accessibility_label("Symbol category");
-        content = content.push(groups);
+        footer = footer.push(groups);
     }
-    let footer = HStack::new(&ui)
-        .push(count)
-        .spacer(&ui)
-        .push(Button::new(&ui, reset).accessory().on_click(move || select(String::new())));
-    let content = content.push(grid).push(footer);
-    content.width(370.0);
+    let clear = Button::new(&ui, reset).accessory().on_click(move || select(String::new()));
+    let content = VStack::new(&ui)
+        .spacing(10.0)
+        .push(search.clone())
+        .push(results)
+        .push(Divider::new(&ui))
+        .push(footer.spacer(&ui).push(clear))
+        .keep(submit);
+    let content = View::settings_color(&ui, NSColor::controlBackgroundColor)
+        .content(content, uniform_insets(12.0));
+    content.width(348.0);
     let popover = Rc::new(Popover::new(&ui, content));
     *owner.borrow_mut() = Rc::downgrade(&popover);
     (popover, search)
@@ -292,7 +344,7 @@ impl SymbolPicker {
         let button = Button::new(ui, "Choose Symbol…").push();
         let native = button.ns_button();
         native.setBordered(false);
-        native.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        native.setContentTintColor(Some(&NSColor::textColor()));
         native.setImageHugsTitle(true);
         native.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         HoverHighlight::install(native, uniform_insets(0.0));

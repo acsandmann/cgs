@@ -5,7 +5,7 @@ use cgs::ui::app::Application;
 use cgs::ui::collection::{Outline, OutlineItem, SettingsList, Table};
 use cgs::ui::controls::{
     AddRemoveControl, Button, InfoButton, LayoutPreview, NumberField, Popup, SegmentedControl,
-    Switch, ThumbnailPicker,
+    Switch, SymbolPicker, ThumbnailPicker,
 };
 use cgs::ui::drawing::{Canvas, LayerHost, VisualEffect};
 use cgs::ui::input::{KeyRecorder, Modifiers, SearchField, TextField};
@@ -1835,6 +1835,43 @@ fn row_visibility_hides_a_row_with_its_divider(ui: &Ui) {
     assert!(!grid.rowAtIndex(1).isHidden() && !grid.rowAtIndex(2).isHidden());
 }
 
+fn symbol_picker_submits_only_a_matching_search(ui: &Ui) {
+    use objc2_app_kit::{NSApplication, NSSearchField};
+
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let received = changes.clone();
+    let picker = Rc::new(SymbolPicker::new(ui).on_change(move |name| {
+        received.borrow_mut().push(name);
+    }));
+    picker.set_value(Some("book"));
+    let window = Window::new(ui).content(picker.clone());
+    window.show();
+    action(picker.ns_button());
+    let field = NSApplication::sharedApplication(ui.mtm())
+        .windows()
+        .iter()
+        .filter(|w| w.isVisible())
+        .filter_map(|w| w.contentView())
+        .find_map(|view| find::<NSSearchField>(&view))
+        .expect("symbol search");
+    assert!(field.sendsWholeSearchString());
+    for query in ["cgs.no.such.symbol", "", "HAMMER fill"] {
+        field.setStringValue(&NSString::from_str(query));
+        let note = unsafe {
+            NSNotification::notificationWithName_object(
+                &NSString::from_str("NSControlTextDidChangeNotification"),
+                Some(&*field),
+            )
+        };
+        field.delegate().unwrap().controlTextDidChange(&note);
+        assert!(changes.borrow().is_empty());
+        action(&field);
+    }
+    assert_eq!(*changes.borrow(), [Some("hammer.fill".to_string())]);
+    assert_eq!(picker.ns_button().title().to_string(), "hammer.fill");
+    window.close();
+}
+
 fn symbol_segments_name_each_choice(ui: &Ui) {
     let control = SegmentedControl::symbols(ui, &[
         ("rectangle.lefthalf.inset.filled", "Left"),
@@ -2363,6 +2400,7 @@ fn main() {
         sectioned_popups_report_choices_not_separators(&ui);
         popup_callback_can_rebuild_sections(&ui);
         row_visibility_hides_a_row_with_its_divider(&ui);
+        symbol_picker_submits_only_a_matching_search(&ui);
         symbol_segments_name_each_choice(&ui);
         preview_reordering_preserves_window_identity(&ui);
         header_and_list_hover_are_local(&ui);
