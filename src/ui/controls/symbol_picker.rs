@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSBox, NSButton, NSCellImagePosition, NSColor, NSControl, NSFontWeightMedium,
+    NSAccessibility, NSBox, NSButton, NSCellImagePosition, NSColor, NSControl, NSFontWeightMedium,
     NSImageSymbolConfiguration, NSLineBreakMode, NSSearchField, NSTableViewStyle, NSTextAlignment,
     NSView,
 };
@@ -24,6 +24,7 @@ use crate::ui::view::{HoverHighlight, NativeControl, NativeView, View, WeakView}
 use crate::ui::window::Popover;
 use crate::ui::{CGSize, Ui};
 
+const FIELD_WIDTH: f64 = 160.0;
 const COLUMNS: usize = 8;
 const COMMON: &[&str] = &[
     "terminal",
@@ -346,13 +347,13 @@ impl SymbolPicker {
         native.setBordered(false);
         native.setContentTintColor(Some(&NSColor::textColor()));
         native.setImageHugsTitle(true);
-        native.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        native.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
         HoverHighlight::install(native, uniform_insets(0.0));
         let field = GroupBox::with_insets(ui, button.ns_view().retain(), uniform_insets(0.0));
         let surface = field.ns_view().downcast_ref::<NSBox>().unwrap();
         surface.setCornerRadius(7.0);
         surface.setFillColor(&NSColor::quaternarySystemFillColor());
-        field.width(160.0);
+        field.width(FIELD_WIDTH);
         field.height(26.0);
         Self {
             button,
@@ -412,7 +413,9 @@ fn display(button: &NSButton, field: &NSView, name: &str) {
         NSColor::tertiarySystemFillColor()
     };
     field.downcast_ref::<NSBox>().unwrap().setFillColor(&fill);
-    button.setToolTip((!name.is_empty()).then(|| NSString::from_str(name)).as_deref());
+    let full_name = (!name.is_empty()).then(|| NSString::from_str(name));
+    button.setToolTip(full_name.as_deref());
+    button.setAccessibilityValueDescription(full_name.as_deref());
     button.setTitle(&NSString::from_str(if name.is_empty() {
         "Choose Symbol…"
     } else {
@@ -425,6 +428,26 @@ fn display(button: &NSButton, field: &NSView, name: &str) {
     } else {
         NSCellImagePosition::NoImage
     });
+    // Keep the full hit area, with ten points of breathing room beside the image and title.
+    let available = FIELD_WIDTH - 20.0;
+    if name.is_empty() || button.intrinsicContentSize().width <= available {
+        return;
+    }
+
+    // Prefer whole components, e.g. chevron.left.forwardslash.chevron.right → chevron…right.
+    let (left, right) = match (name.split_once('.'), name.rsplit_once('.')) {
+        (Some((base, _)), Some((_, variant))) => (base, variant),
+        _ => name.split_at(name.floor_char_boundary(name.len() / 2)),
+    };
+    // Bound the number of measurements even for arbitrary names from a config file.
+    for limit in (0..=left.len().max(right.len()).min(16)).rev() {
+        let prefix = &left[..left.floor_char_boundary(limit)];
+        let suffix = &right[right.ceil_char_boundary(right.len().saturating_sub(limit))..];
+        button.setTitle(&NSString::from_str(&format!("{prefix}…{suffix}")));
+        if button.intrinsicContentSize().width <= available {
+            break;
+        }
+    }
 }
 
 impl NativeView for SymbolPicker {

@@ -1843,7 +1843,16 @@ fn symbol_picker_submits_only_a_matching_search(ui: &Ui) {
     let picker = Rc::new(SymbolPicker::new(ui).on_change(move |name| {
         received.borrow_mut().push(name);
     }));
+    for name in ["chevron.left.forwardslash.chevron.right", "chineseyuanrenminbisign"] {
+        picker.set_value(Some(name));
+        let button = picker.ns_button();
+        assert!(button.intrinsicContentSize().width <= 140.0);
+        assert!(button.title().to_string().contains('…'));
+        assert_eq!(button.toolTip().unwrap().to_string(), name);
+        assert_eq!(button.accessibilityValueDescription().unwrap().to_string(), name);
+    }
     picker.set_value(Some("book"));
+    assert_eq!(picker.ns_button().title().to_string(), "book");
     let window = Window::new(ui).content(picker.clone());
     window.show();
     action(picker.ns_button());
