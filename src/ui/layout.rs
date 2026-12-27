@@ -481,7 +481,7 @@ impl NativeScrollView {
         let distance = if document.isFlipped() { visible.origin.y + top } else {
             document.bounds().origin.y + document.bounds().size.height - visible.origin.y - visible.size.height + top
         };
-        let height = (top + 48.0).min(bounds.size.height);
+        let height = (top + 12.0).min(bounds.size.height);
         let rect = crate::ui::CGRect::new(crate::ui::CGPoint::new(bounds.origin.x,
             if self.isFlipped() { bounds.origin.y } else { bounds.origin.y + bounds.size.height - height }),
             crate::ui::CGSize::new(bounds.size.width, height));

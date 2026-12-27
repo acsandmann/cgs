@@ -8,7 +8,7 @@ use objc2_app_kit::{
     NSAccessibility, NSAnimationContext, NSAppearanceCustomization, NSColor, NSEvent, NSView,
     NSWorkspace,
 };
-use objc2_quartz_core::{CAAutoresizingMask, CALayer, CATransaction};
+use objc2_quartz_core::{CALayer, CATransaction};
 
 use crate::ui::drawing::LayerHost;
 use crate::ui::motion;
@@ -214,6 +214,27 @@ impl Default for PreviewAnimation {
     fn default() -> Self { Self::Animated(Duration::from_millis(160)) }
 }
 
+// Recompute from absolute dimensions. Autoresizing masks accumulate rounding
+// errors over fractional steps. Keep the same order as update_palette.
+fn layout_chrome(layer: &CALayer, size: CGSize) {
+    let Some(parts) = (unsafe { layer.sublayers() }) else { return };
+    let (w, h) = (size.width, size.height);
+    parts.objectAtIndex(0).setFrame(CGRect::new(
+        CGPoint::new(6.0, 6.0),
+        CGSize::new((w - 12.0).max(0.0), (h - 27.0).max(0.0)),
+    ));
+    parts.objectAtIndex(1).setFrame(CGRect::new(
+        CGPoint::new(0.0, (h - 20.0).max(0.0)),
+        CGSize::new(w, 0.5),
+    ));
+    for i in 0..3 {
+        parts.objectAtIndex(i + 2).setFrame(CGRect::new(
+            CGPoint::new(8.0 + i as f64 * 7.0, (h - 12.0).max(0.0)),
+            CGSize::new(4.0, 4.0),
+        ));
+    }
+}
+
 struct WindowView {
     id: u64,
     view: LayerHost,
@@ -230,6 +251,7 @@ pub struct LayoutPreview {
     size: CGSize,
     windows: RefCell<Vec<WindowView>>,
     initialized: Cell<bool>,
+    animated: Cell<bool>,
 }
 impl LayoutPreview {
     pub const RING_OUTSET: f64 = 4.0;
@@ -306,6 +328,7 @@ impl LayoutPreview {
             size,
             windows: RefCell::new(Vec::new()),
             initialized: Cell::new(false),
+            animated: Cell::new(false),
         }
     }
 
@@ -321,7 +344,17 @@ impl LayoutPreview {
         );
         let mut windows = self.windows.borrow_mut();
         let same_order = windows.iter().map(|w| w.id).eq(layout.iter().map(|w| w.id));
-        if same_order && windows.iter().zip(layout).all(|(a, b)| a.frame == b.frame) {
+        let duration = match animation {
+            PreviewAnimation::Animated(duration)
+                if self.initialized.get() && motion::enabled(&self.host) =>
+            {
+                duration.as_secs_f64()
+            }
+            _ => 0.0,
+        };
+        let interrupting = duration == 0.0 && self.animated.replace(false);
+        if !interrupting && same_order && windows.iter().zip(layout).all(|(a, b)| a.frame == b.frame)
+        {
             return;
         }
         windows.retain(|window| {
@@ -332,14 +365,6 @@ impl LayoutPreview {
                 false
             }
         });
-        let duration = match animation {
-            PreviewAnimation::Animated(duration)
-                if self.initialized.get() && motion::enabled(&self.host) =>
-            {
-                duration.as_secs_f64()
-            }
-            _ => 0.0,
-        };
         NSAnimationContext::beginGrouping();
         motion::configure(&NSAnimationContext::currentContext(), duration);
         let mut added = false;
@@ -380,40 +405,12 @@ impl LayoutPreview {
                     layer.setShadowOpacity(0.12);
                     layer.setShadowRadius(7.0);
                     layer.setShadowOffset(CGSize::new(0.0, -3.0));
-                    let part = |rect: CGRect, radius, mask| {
+                    for radius in [3.0, 0.0, 2.0, 2.0, 2.0] {
                         let part = CALayer::layer();
-                        part.setFrame(rect);
                         part.setCornerRadius(radius);
-                        part.setAutoresizingMask(mask);
                         layer.addSublayer(&part);
-                    };
-                    part(
-                        CGRect::new(
-                            CGPoint::new(6.0, 6.0),
-                            CGSize::new(frame.size.width - 12.0, frame.size.height - 27.0),
-                        ),
-                        3.0,
-                        CAAutoresizingMask::LayerWidthSizable
-                            | CAAutoresizingMask::LayerHeightSizable,
-                    );
-                    part(
-                        CGRect::new(
-                            CGPoint::new(0.0, frame.size.height - 20.0),
-                            CGSize::new(frame.size.width, 0.5),
-                        ),
-                        0.0,
-                        CAAutoresizingMask::LayerWidthSizable | CAAutoresizingMask::LayerMinYMargin,
-                    );
-                    for i in 0..3 {
-                        part(
-                            CGRect::new(
-                                CGPoint::new(8.0 + i as f64 * 7.0, frame.size.height - 12.0),
-                                CGSize::new(4.0, 4.0),
-                            ),
-                            2.0,
-                            CAAutoresizingMask::LayerMinYMargin,
-                        );
                     }
+                    layout_chrome(&layer, frame.size);
                 }
                 self.host.addSubview(view.ns_view());
                 windows.push(WindowView {
@@ -426,20 +423,42 @@ impl LayoutPreview {
             // Keep the model in stacking order too, so a repeated layout is a no-op.
             windows.swap(position, index);
             let pane = &mut windows[position];
-            if same_order && pane.frame == window.frame {
+            if !interrupting && same_order && pane.frame == window.frame {
                 continue;
             }
             pane.view
                 .ns_view()
                 .setHidden(frame.size.width <= 0.0 || frame.size.height <= 0.0);
-            if existing && duration > 0.0 && pane.frame != window.frame {
-                unsafe {
-                    let animator: objc2::rc::Retained<objc2::runtime::AnyObject> =
-                        objc2::msg_send![pane.view.ns_view(), animator];
-                    let _: () = objc2::msg_send![&*animator, setFrame: frame];
+            if existing && (interrupting || pane.frame != window.frame) {
+                let view = pane.view.ns_view();
+                if duration > 0.0 {
+                    self.animated.set(true);
+                    unsafe {
+                        let animator: Retained<objc2::runtime::AnyObject> = msg_send![view, animator];
+                        let _: () = msg_send![&*animator, setFrame: frame];
+                    }
+                    CATransaction::begin();
+                    CATransaction::setAnimationDuration(duration);
+                    CATransaction::setAnimationTimingFunction(Some(&motion::easing()));
+                } else {
+                    CATransaction::begin();
+                    CATransaction::setDisableActions(true);
+                    if interrupting && let Some(layer) = view.layer() {
+                        layer.removeAllAnimations();
+                        if self.host.ivars().illustration
+                            && let Some(parts) = unsafe { layer.sublayers() }
+                        {
+                            for i in 0..parts.len() {
+                                parts.objectAtIndex(i).removeAllAnimations();
+                            }
+                        }
+                    }
+                    view.setFrame(frame);
                 }
-            } else if existing && pane.frame != window.frame {
-                pane.view.ns_view().setFrame(frame);
+                if self.host.ivars().illustration && let Some(layer) = view.layer() {
+                    layout_chrome(&layer, frame.size);
+                }
+                CATransaction::commit();
             }
             pane.frame = window.frame;
             if existing && !same_order {

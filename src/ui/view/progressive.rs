@@ -22,7 +22,9 @@ fn mask() -> Option<CFRetained<CGImage>> {
     let rgb = CGColorSpace::new_device_rgb()?;
     let context = unsafe { CGBitmapContextCreate(ptr::null_mut(), 1, 256, 8, 4, Some(&rgb), CGImageAlphaInfo::PremultipliedLast.0) }?;
     for y in 0..256 {
-        CGContext::set_rgb_fill_color(Some(&context), 0.0, 0.0, 0.0, y as f64 / 255.0);
+        let t = y as f64 / 255.0;
+        let alpha = t * t;
+        CGContext::set_rgb_fill_color(Some(&context), 0.0, 0.0, 0.0, alpha);
         CGContext::fill_rect(Some(&context), CGRect::new(CGPoint::new(0.0, y as f64), CGSize::new(1.0, 1.0)));
     }
     CGBitmapContextCreateImage(Some(&context))
@@ -66,8 +68,8 @@ impl BlurView {
         // band; matching the pane keeps the fade neutral and hides ghost text.
         let _tx = LayerTransaction::disabled();
         self.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
-            let surface = if dark { crate::ui::style::Color::settings_background() } else { NSColor::whiteColor() };
-            let alpha = if dark { [0.98, 0.90, 0.0] } else { [0.65, 0.35, 0.0] };
+            let surface = crate::ui::style::Color::settings_background();
+            let alpha = if dark { [0.82, 0.56, 0.16, 0.0] } else { [0.84, 0.56, 0.16, 0.0] };
             let colors = alpha.map(|alpha| surface.colorWithAlphaComponent(alpha).CGColor());
             let colors: Vec<&AnyObject> = colors.iter().map(|color| unsafe { &*((&**color as *const CGColor).cast()) }).collect();
             unsafe { self.ivars().tint.setColors(Some(&NSArray::from_slice(&colors))) };
@@ -82,7 +84,7 @@ pub(crate) struct ProgressiveBlur {
 }
 impl ProgressiveBlur {
     pub(crate) fn new(ui: &Ui) -> Self {
-        let backdrop = MASK.with(|mask| mask.as_ref().and_then(|mask| progressive_backdrop(5.0, mask)));
+        let backdrop = MASK.with(|mask| mask.as_ref().and_then(|mask| progressive_backdrop(8.0, mask)));
         let tint = CAGradientLayer::layer();
         // Layer content uses AppKit’s bottom-up coordinates, independently of
         // the flipped geometry used to place its sublayers. Fade down to clear.
@@ -133,7 +135,7 @@ impl ProgressiveBlur {
             backdrop_scale(backdrop, scale);
         }
         if previous.is_none_or(|(_, old, _, _)| old != stop) {
-            let locations = [0.0, stop, 1.0].map(NSNumber::new_f64);
+            let locations = [0.0, stop * 0.45, stop, 1.0].map(NSNumber::new_f64);
             self.native.ivars().tint.setLocations(Some(&NSArray::from_retained_slice(&locations)));
         }
         if previous.is_none_or(|(_, _, old, _)| old != amount) {

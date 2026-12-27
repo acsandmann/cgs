@@ -1901,6 +1901,246 @@ fn symbol_segments_name_each_choice(ui: &Ui) {
     );
 }
 
+fn layout_preview_illustration_chrome_survives_fractional_resizes(ui: &Ui) {
+    use cgs::ui::controls::{PreviewAnimation, PreviewWindow};
+
+    let preview = LayoutPreview::illustration(ui, CGSize::new(144.0, 152.0));
+    let apply = |size| {
+        preview.set_windows(
+            &[PreviewWindow::new(1, CGRect::new(CGPoint::ZERO, size))],
+            PreviewAnimation::Immediate,
+        );
+    };
+    apply(CGSize::new(144.0, 152.0));
+    let pane = preview.ns_view().subviews().objectAtIndex(0);
+    let layer = pane.layer().unwrap();
+    for step in 1..=60 {
+        let (w, h) = if step <= 30 {
+            let t = step as f64 / 30.0;
+            (144.0 - 48.0 * t, 152.0 - 80.0 * t)
+        } else {
+            (96.0 + 24.0 * (step - 30) as f64 / 30.0, 72.0)
+        };
+        // Binary fractions keep frame equality exact even through layer anchor math.
+        let w = (w * 64.0).round() / 64.0;
+        let h = (h * 64.0).round() / 64.0;
+        apply(CGSize::new(w, h));
+        let parts = unsafe { layer.sublayers() }.unwrap();
+        assert_eq!(parts.len(), 5);
+        let check = |index, x: f64, y: f64, width: f64, height: f64| {
+            assert_eq!(
+                parts.objectAtIndex(index).frame(),
+                CGRect::new(CGPoint::new(x, y), CGSize::new(width, height)),
+                "step {step}, part {index}",
+            );
+        };
+        check(0, 6.0, 6.0, w - 12.0, h - 27.0);
+        let body = parts.objectAtIndex(0).frame();
+        assert!(body.origin.x > 0.0 && body.origin.x + body.size.width < w);
+        assert!(body.origin.y > 0.0 && body.origin.y + body.size.height < h);
+        check(1, 0.0, h - 20.0, w, 0.5);
+        for i in 0..3 {
+            check(i + 2, 8.0 + i as f64 * 7.0, h - 12.0, 4.0, 4.0);
+        }
+    }
+    // Interrupting an animated resize with Immediate must clear pending layer animations.
+    let window = Window::new(ui).size(CGSize::new(144.0, 152.0));
+    window.ns_window().contentView().unwrap().addSubview(preview.ns_view());
+    window.ns_window().orderFrontRegardless();
+    preview.set_windows(
+        &[PreviewWindow::new(1, CGRect::new(CGPoint::ZERO, CGSize::new(96.0, 72.0)))],
+        PreviewAnimation::Animated(std::time::Duration::from_millis(300)),
+    );
+    preview.set_windows(
+        &[PreviewWindow::new(1, CGRect::new(CGPoint::ZERO, CGSize::new(96.0, 72.0)))],
+        PreviewAnimation::Immediate,
+    );
+    assert!(layer.animationKeys().is_none_or(|keys| keys.is_empty()));
+    let parts = unsafe { layer.sublayers() }.unwrap();
+    for i in 0..parts.len() {
+        assert!(parts.objectAtIndex(i).animationKeys().is_none_or(|keys| keys.is_empty()));
+    }
+    assert_eq!(parts.objectAtIndex(2).frame(), CGRect::new(CGPoint::new(8.0, 60.0), CGSize::new(4.0, 4.0)));
+    window.close();
+}
+
+fn curve_picker_snaps_previews_commits_and_releases(ui: &Ui) {
+    use cgs::ui::controls::{CurveOption, CurvePicker};
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    autoreleasepool(|_| {
+        let previews = events.clone();
+        let changes = events.clone();
+        let size = CGSize::new(116.0, 116.0);
+        let picker = CurvePicker::new(ui, size, vec![
+            CurveOption::new("Linear", |u| u),
+            CurveOption::new("Slow", |u| u * u),
+            CurveOption::new("Fast", |u| 1.0 - (1.0 - u).powi(2)),
+        ])
+        .on_preview(move |i| previews.borrow_mut().push(("preview", i)))
+        .on_change(move |i| changes.borrow_mut().push(("change", i)));
+        let window = Window::new(ui).size(size);
+        let view = picker.ns_view();
+        let content = window.ns_window().contentView().unwrap();
+        let sibling = NSTextField::new(ui.mtm());
+        content.addSubview(&sibling);
+        content.addSubview(view);
+        assert!(window.ns_window().makeFirstResponder(Some(&sibling)));
+        let prior_responder = window.ns_window().firstResponder().unwrap();
+        let mouse_at = |kind, x, y| {
+            let location = view.convertPoint_toView(CGPoint::new(x, y), None);
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, location, Modifiers::empty(), 0.0, window.ns_window().windowNumber(), None, 0, 1, 1.0,
+            ).unwrap();
+            match kind {
+                NSEventType::LeftMouseDown => view.mouseDown(&event),
+                NSEventType::LeftMouseDragged => view.mouseDragged(&event),
+                _ => view.mouseUp(&event),
+            }
+        };
+        let mouse = |kind, y| mouse_at(kind, 58.0, y);
+        assert!(picker.is_enabled());
+        // Slow is closer here, but Linear is still within the 0.08 grab tolerance.
+        mouse_at(NSEventType::LeftMouseDown, 21.25, 10.0);
+        let picker_responder: &objc2_app_kit::NSResponder = view;
+        let current_responder = window.ns_window().firstResponder().unwrap();
+        assert!(std::ptr::eq(&*current_responder, &*prior_responder));
+        assert!(!std::ptr::eq(&*current_responder, picker_responder));
+        assert_eq!(picker.selected(), 0);
+        assert!(events.borrow().is_empty());
+        // Keyboard input is ignored while dragging.
+        view.keyDown(&event(124, "\u{f703}", Modifiers::empty()));
+        assert_eq!(picker.selected(), 0);
+        assert!(events.borrow().is_empty());
+        mouse(NSEventType::LeftMouseDragged, 33.0);
+        assert_eq!(picker.selected(), 1);
+        assert_eq!(*events.borrow(), [("preview", 1)]);
+        mouse(NSEventType::LeftMouseUp, 33.0);
+        assert_eq!(events.take(), [("preview", 1), ("change", 1)]);
+
+        picker.set_selected(0);
+        mouse(NSEventType::LeftMouseDown, 33.0);
+        assert_eq!(*events.borrow(), [("preview", 1)]);
+        assert_eq!(picker.selected(), 1);
+        mouse(NSEventType::LeftMouseDragged, 83.0);
+        mouse(NSEventType::LeftMouseDragged, 83.0);
+        assert_eq!(picker.selected(), 2);
+        assert_eq!(*events.borrow(), [("preview", 1), ("preview", 2)]);
+        mouse(NSEventType::LeftMouseUp, 83.0);
+        assert_eq!(events.take(), [("preview", 1), ("preview", 2), ("change", 2)]);
+        view.keyDown(&event(123, "\u{f702}", Modifiers::empty()));
+        assert_eq!(events.take(), [("preview", 1), ("change", 1)]);
+        picker.set_selected(0);
+        picker.set_progress(Some(0.5));
+        mouse(NSEventType::LeftMouseDown, 58.0);
+        mouse(NSEventType::LeftMouseUp, 58.0);
+        assert!(events.borrow().is_empty());
+        mouse(NSEventType::LeftMouseDown, 33.0);
+        assert_eq!(events.take(), [("preview", 1)]);
+        picker.set_enabled(false);
+        assert!(!picker.is_enabled());
+        assert_eq!(picker.selected(), 0, "disabling mid-drag rolls back to drag_start");
+        assert_eq!(events.take(), [("preview", 0)]);
+        mouse(NSEventType::LeftMouseDragged, 83.0);
+        mouse(NSEventType::LeftMouseUp, 83.0);
+        mouse(NSEventType::LeftMouseDown, 58.0);
+        mouse(NSEventType::LeftMouseUp, 58.0);
+        view.keyDown(&event(124, "\u{f703}", Modifiers::empty()));
+        assert_eq!(picker.selected(), 0);
+        assert!(events.borrow().is_empty());
+        picker.set_enabled(true);
+        view.keyDown(&event(126, "\u{f700}", Modifiers::empty()));
+        assert_eq!(events.take(), [("preview", 1), ("change", 1)]);
+
+        // Authoritative sync mid-drag ends the drag cleanly for both different and same indices.
+        picker.set_selected(0);
+        mouse(NSEventType::LeftMouseDown, 33.0);
+        assert_eq!(events.take(), [("preview", 1)]);
+        picker.set_selected(2);
+        assert_eq!(picker.selected(), 2);
+        mouse(NSEventType::LeftMouseDragged, 58.0);
+        mouse(NSEventType::LeftMouseUp, 58.0);
+        picker.set_enabled(false);
+        picker.set_enabled(true);
+        assert_eq!(picker.selected(), 2);
+        assert!(events.borrow().is_empty());
+
+        picker.set_selected(0);
+        mouse(NSEventType::LeftMouseDown, 33.0);
+        assert_eq!(events.take(), [("preview", 1)]);
+        picker.set_selected(1);
+        assert_eq!(picker.selected(), 1);
+        mouse(NSEventType::LeftMouseUp, 33.0);
+        picker.set_enabled(false);
+        picker.set_enabled(true);
+        assert_eq!(picker.selected(), 1);
+        assert!(events.borrow().is_empty());
+
+        // Hiding mid-drag rolls back to drag_start.
+        picker.set_selected(0);
+        mouse(NSEventType::LeftMouseDown, 33.0);
+        assert_eq!(events.take(), [("preview", 1)]);
+        view.setHidden(true);
+        assert_eq!(picker.selected(), 0);
+        assert_eq!(events.take(), [("preview", 0)]);
+        view.setHidden(false);
+
+        window.ns_window().makeFirstResponder(None);
+        sibling.removeFromSuperview();
+        view.removeFromSuperview();
+    });
+    assert_eq!(Rc::strong_count(&events), 1);
+}
+
+fn frame_timer_and_accessibility_observer_teardown(ui: &Ui) {
+    use std::time::Duration;
+
+    use cgs::ui::motion::{AccessibilityObserver, FrameTimer};
+
+    let owner = Rc::new(());
+    autoreleasepool(|_| {
+        let timer = FrameTimer::new(ui);
+        let first = owner.clone();
+        timer.schedule(Duration::from_secs(60), move || drop(first));
+        let second = owner.clone();
+        timer.schedule(Duration::from_secs(60), move || drop(second));
+        assert_eq!(Rc::strong_count(&owner), 2);
+        timer.cancel();
+        assert_eq!(Rc::strong_count(&owner), 1);
+        let third = owner.clone();
+        timer.schedule(Duration::from_secs(60), move || drop(third));
+        drop(timer);
+        assert_eq!(Rc::strong_count(&owner), 1);
+
+        let captured = owner.clone();
+        let observer = AccessibilityObserver::on_change(ui, move || {
+            let _ = &captured;
+        });
+        assert_eq!(Rc::strong_count(&owner), 2);
+        drop(observer);
+
+        // Self-rescheduling through a nested run-loop pump must fire both ticks.
+        let ticks = Rc::new(Cell::new(0));
+        let timer = Rc::new(FrameTimer::new(ui));
+        let (timer_ref, ticks_ref) = (Rc::downgrade(&timer), ticks.clone());
+        timer.schedule(Duration::from_millis(5), move || {
+            ticks_ref.set(ticks_ref.get() + 1);
+            if let Some(timer) = timer_ref.upgrade() {
+                let inner_ticks = ticks_ref.clone();
+                timer.schedule(Duration::from_millis(5), move || {
+                    inner_ticks.set(inner_ticks.get() + 1);
+                });
+                objc2_foundation::NSRunLoop::mainRunLoop()
+                    .runUntilDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.03));
+            }
+        });
+        objc2_foundation::NSRunLoop::mainRunLoop()
+            .runUntilDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.05));
+        assert_eq!(ticks.get(), 2);
+    });
+    assert_eq!(Rc::strong_count(&owner), 1);
+}
+
 fn preview_reordering_preserves_window_identity(ui: &Ui) {
     use cgs::ui::controls::{PreviewAnimation, PreviewWindow};
     let preview = LayoutPreview::new(ui, CGSize::new(64.0, 40.0));
@@ -2357,6 +2597,8 @@ fn main() {
     }
     tab_bar_callback_can_destroy_its_owner(&ui);
     let app = Application::shared(&ui);
+    assert!(cgs::ui::image::image_from_bytes(&[]).is_none());
+    assert!(!app.has_bundle_icon());
     app.ns_application()
         .setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     if std::env::args().any(|arg| arg == "--memory-profile") {
@@ -2412,6 +2654,9 @@ fn main() {
         symbol_picker_submits_only_a_matching_search(&ui);
         symbol_segments_name_each_choice(&ui);
         preview_reordering_preserves_window_identity(&ui);
+        layout_preview_illustration_chrome_survives_fractional_resizes(&ui);
+        curve_picker_snaps_previews_commits_and_releases(&ui);
+        frame_timer_and_accessibility_observer_teardown(&ui);
         header_and_list_hover_are_local(&ui);
         settings_hover_keeps_selection_and_hit_targets(&ui);
         settings_motion_preserves_immediate_state(&ui);

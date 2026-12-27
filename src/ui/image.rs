@@ -40,3 +40,9 @@ impl NativeView for ImageView {
 
 /// A native image, such as an application icon or SF Symbol.
 pub type Image = Retained<NSImage>;
+
+pub fn image_from_bytes(bytes: &[u8]) -> Option<Image> {
+    use objc2::AnyThread;
+    let data = objc2_foundation::NSData::with_bytes(bytes);
+    NSImage::initWithData(NSImage::alloc(), &data)
+}

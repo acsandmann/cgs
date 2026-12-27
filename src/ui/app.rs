@@ -26,6 +26,50 @@ impl Application {
 
     pub fn icon(&self) -> Option<Image> { self.0.applicationIconImage() }
 
+    pub fn set_icon(&self, image: Option<&objc2_app_kit::NSImage>) {
+        unsafe { self.0.setApplicationIconImage(image) };
+    }
+
+    pub fn has_bundle_icon(&self) -> bool {
+        let bundle = objc2_foundation::NSBundle::mainBundle();
+        let has_resource = |name: &str, extension: &str| {
+            bundle
+                .pathForResource_ofType(
+                    Some(&NSString::from_str(name)),
+                    Some(&NSString::from_str(extension)),
+                )
+                .is_some()
+        };
+        let info_string = |key: &str| {
+            bundle
+                .objectForInfoDictionaryKey(&NSString::from_str(key))
+                .and_then(|value| value.downcast_ref::<NSString>().map(|name| name.to_string()))
+                .filter(|name| !name.is_empty())
+        };
+        if has_resource("Assets", "car") && info_string("CFBundleIconName").is_some() {
+            return true;
+        }
+        for key in ["CFBundleIconFile", "CFBundleIconName"] {
+            if let Some(name) = info_string(key)
+                && has_resource(name.strip_suffix(".icns").unwrap_or(&name), "icns")
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn set_fallback_icon(&self, bytes: &[u8]) -> bool {
+        if self.has_bundle_icon() {
+            return false;
+        }
+        let Some(image) = crate::ui::image::image_from_bytes(bytes) else {
+            return false;
+        };
+        self.set_icon(Some(&image));
+        true
+    }
+
     /// The Finder icon of an installed application.
     pub fn icon_for_bundle(bundle_id: &str) -> Option<Image> {
         let workspace = NSWorkspace::sharedWorkspace();
