@@ -6,7 +6,9 @@ use std::rc::{Rc, Weak};
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSBezierPath, NSColor, NSEvent, NSFocusRingType,
+    NSAccessibility, NSAppearanceCustomization, NSApplication, NSBezierPath, NSColor, NSEvent,
+    NSFocusRingType, NSHapticFeedbackManager, NSHapticFeedbackPattern,
+    NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer,
     NSLayoutAttribute, NSLayoutConstraintOrientation, NSMenu, NSStackViewDistribution,
     NSTextAlignment, NSView,
 };
@@ -25,27 +27,48 @@ const RING: f64 = 3.0;
 const RING_GAP: f64 = 1.0;
 const RING_INSET: f64 = RING + RING_GAP;
 
+#[derive(Default)]
+struct RingState {
+    selected: Cell<bool>,
+    hovered: Cell<bool>,
+}
+
 define_class!(
     // The accent ring around a selected thumbnail; it resolves the accent color whenever
     // AppKit redisplays it, including after appearance and accent changes.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "CgsThumbnailRing"]
-    #[ivars = Cell<bool>]
+    #[ivars = RingState]
     struct RingView;
     impl RingView {
         #[unsafe(method(wantsUpdateLayer))]
         fn wants_update_layer(&self) -> bool { true }
         #[unsafe(method(updateLayer))]
-        fn update_layer(&self) {
-            if let Some(layer) = self.layer() {
-                let selected = self.ivars().get();
-                layer.setBorderWidth(if selected { RING } else { 0.0 });
-                layer.setBorderColor(Some(&NSColor::controlAccentColor().CGColor()));
-            }
-        }
+        fn update_layer(&self) { self.refresh(); }
     }
 );
+impl RingView {
+    fn refresh(&self) {
+        let Some(layer) = self.layer() else { return };
+        let selected = self.ivars().selected.get();
+        let width = if selected { RING } else if self.ivars().hovered.get() { 1.0 } else { 0.0 };
+        if width > 0.0 {
+            self.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
+                let color = if selected {
+                    NSColor::controlAccentColor()
+                } else {
+                    NSColor::labelColor().colorWithAlphaComponent(0.20)
+                };
+                layer.setBorderColor(Some(&color.CGColor()));
+            }));
+        }
+        // A redisplay can arrive while the presentation layer is still catching up.
+        if layer.borderWidth() != width {
+            crate::ui::motion::animate_border_width(self, &layer, width, 0.16);
+        }
+    }
+}
 
 struct TileIvars {
     owner: Weak<Inner>,
@@ -60,6 +83,15 @@ define_class!(
     #[ivars = TileIvars]
     struct TileView;
     impl TileView {
+        #[unsafe(method(mouseEntered:))]
+        fn entered(&self, _: &NSEvent) { self.hover(true); }
+        #[unsafe(method(mouseExited:))]
+        fn exited(&self, _: &NSEvent) { self.hover(false); }
+        #[unsafe(method(viewDidHide))]
+        fn hidden(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidHide]; }
+            self.hover(false);
+        }
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: CGPoint) -> *mut NSView {
             let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
@@ -96,6 +128,16 @@ define_class!(
         }
     }
 );
+
+impl TileView {
+    fn hover(&self, hovered: bool) {
+        if let Some(owner) = self.ivars().owner.upgrade() {
+            let ring = &owner.tiles[self.ivars().index].ring;
+            ring.ivars().hovered.set(hovered);
+            ring.refresh();
+        }
+    }
+}
 
 define_class!(
     // The group: one key view whose arrow keys move the selection, with the focus ring
@@ -172,7 +214,18 @@ impl Inner {
         if index >= self.tiles.len() {
             return;
         }
+        let previous = self.selected.get();
         self.select(index);
+        let tile = &self.tiles[index];
+        if previous != index && tile.ring.window().is_some() {
+            if let Some(layer) = tile.ring.layer() {
+                crate::ui::motion::pop(&tile.ring, &layer, 0.975, 0.14);
+            }
+            NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
+                NSHapticFeedbackPattern::Alignment,
+                NSHapticFeedbackPerformanceTime::Now,
+            );
+        }
         let handler = self.on_select.borrow().clone();
         if let Some(handler) = handler {
             handler(index);
@@ -207,8 +260,8 @@ impl Inner {
     fn update_selection(&self, index: usize) {
         let tile = &self.tiles[index];
         let selected = index == self.selected.get();
-        tile.ring.ivars().set(selected);
-        tile.ring.setNeedsDisplay(true);
+        tile.ring.ivars().selected.set(selected);
+        tile.ring.refresh();
         tile.title.ns_text_field().setFont(Some(&*if selected {
             Font::caption_emphasized()
         } else {
@@ -372,7 +425,7 @@ impl Tile {
         view.setAccessibilityRole(Some(unsafe { objc2_app_kit::NSAccessibilityRadioButtonRole }));
         let ring: Retained<RingView> = unsafe {
             msg_send![
-                super(RingView::alloc(ui.mtm()).set_ivars(Cell::new(false))),
+                super(RingView::alloc(ui.mtm()).set_ivars(RingState::default())),
                 init
             ]
         };
@@ -406,7 +459,7 @@ impl Tile {
         crate::ui::view::prepare(&ring);
         content.ns_stack_view().insertArrangedSubview_atIndex(&ring, 0);
         content.ns_stack_view().setCustomSpacing_afterView(6.0, &ring);
-        crate::ui::view::HoverHighlight::install(&view, crate::ui::layout::uniform_insets(0.0));
+        crate::ui::view::track_hover(&view);
         view.addSubview(content.ns_view());
         crate::ui::view::pin(&view, content.ns_view(), crate::ui::layout::uniform_insets(0.0));
         Self {

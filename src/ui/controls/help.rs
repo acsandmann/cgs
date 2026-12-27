@@ -6,6 +6,7 @@ use objc2_app_kit::*;
 use objc2_foundation::{NSRectEdge, NSString};
 
 use crate::ui::image::Symbol;
+use crate::ui::motion::{self, FrameTimer};
 use crate::ui::text::WrappingLabel;
 use crate::ui::view::{NativeView, View};
 use crate::ui::window::Popover;
@@ -14,6 +15,7 @@ use crate::ui::{Insets, Ui};
 struct HelpState {
     text: String,
     popover: OnceCell<Popover>,
+    hover_timer: FrameTimer,
 }
 define_class!(
     #[unsafe(super(NSButton))]
@@ -26,7 +28,19 @@ define_class!(
         fn mouse_entered(&self, _event: &NSEvent) {
             if !self.isEnabled() { return; }
             self.setContentTintColor(Some(&NSColor::controlAccentColor()));
-            self.show_help();
+            if let Some(layer) = self.layer() {
+                motion::set_scale(self, &layer, 1.08, motion::QUICK);
+            }
+            let weak = Weak::new(self);
+            self.ivars().hover_timer.schedule(std::time::Duration::from_millis(120), move || {
+                if let Some(button) = weak.load() {
+                    if button.isEnabled() && motion::view_visible(&button) {
+                        button.show_help();
+                    } else {
+                        button.close_help();
+                    }
+                }
+            });
         }
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) { self.close_help(); }
@@ -44,14 +58,18 @@ define_class!(
 );
 impl HelpButton {
     fn close_help(&self) {
+        self.ivars().hover_timer.cancel();
         self.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
+        if let Some(layer) = self.layer() {
+            motion::set_scale(self, &layer, 1.0, motion::QUICK);
+        }
         if let Some(popover) = self.ivars().popover.get() {
             popover.close();
         }
     }
 
     fn show_help(&self) {
-        if self.window().is_none() {
+        if !self.isEnabled() || self.window().is_none() {
             return;
         }
         let popover = self.ivars().popover.get_or_init(|| {
@@ -73,6 +91,7 @@ impl HelpButton {
             popover
         });
         if !popover.ns_popover().isShown() {
+            popover.ns_popover().setAnimates(motion::enabled(self));
             popover.ns_popover().showRelativeToRect_ofView_preferredEdge(
                 self.bounds(),
                 self,
@@ -83,7 +102,7 @@ impl HelpButton {
 }
 
 /// Small native info button with a lazily created hover/click description popover.
-/// Tracking is active only in the key window; there are no timers or polling.
+/// Hover waits briefly in the key window. A click shows help immediately.
 pub struct InfoButton {
     native: Retained<HelpButton>,
     _target: Retained<crate::ui::bridge::ActionTarget>,
@@ -93,8 +112,10 @@ impl InfoButton {
         let this = HelpButton::alloc(ui.mtm()).set_ivars(HelpState {
             text: text.to_owned(),
             popover: OnceCell::new(),
+            hover_timer: FrameTimer::new(ui),
         });
         let native: Retained<HelpButton> = unsafe { msg_send![super(this), init] };
+        native.setWantsLayer(true);
         crate::ui::view::track_hover(&native);
         native.setTitle(&NSString::from_str(""));
         native.setBordered(false);
@@ -109,6 +130,7 @@ impl InfoButton {
         let weak = Weak::new(&*native);
         target.set(move |_| {
             if let Some(button) = weak.load() {
+                button.ivars().hover_timer.cancel();
                 button.show_help();
             }
         });

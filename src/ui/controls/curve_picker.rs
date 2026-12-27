@@ -4,13 +4,12 @@ use std::cell::{Cell, RefCell};
 use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilitySliderRole, NSAppearanceCustomization, NSAppearanceNameAqua,
-    NSAppearanceNameDarkAqua, NSBezierPath, NSColor, NSControl, NSCursor, NSEvent, NSFocusRingType, NSGradient,
-    NSGraphicsContext, NSHapticFeedbackManager, NSHapticFeedbackPattern,
+    NSAccessibility, NSAccessibilitySliderRole, NSBezierPath, NSColor, NSControl, NSCursor, NSEvent,
+    NSFocusRingType, NSGradient, NSGraphicsContext, NSHapticFeedbackManager, NSHapticFeedbackPattern,
     NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSLineCapStyle, NSLineJoinStyle,
     NSView,
 };
-use objc2_foundation::{NSArray, NSString};
+use objc2_foundation::NSString;
 
 use crate::ui::bridge::callback;
 use crate::ui::view::{NativeControl, NativeView, track_hover};
@@ -324,14 +323,7 @@ impl CgsCurvePicker {
         let muted = NSColor::tertiaryLabelColor();
         let background = NSColor::controlBackgroundColor();
         let label = NSColor::labelColor();
-        let names = NSArray::from_slice(&[
-            unsafe { NSAppearanceNameAqua },
-            unsafe { NSAppearanceNameDarkAqua },
-        ]);
-        let dark = self
-            .effectiveAppearance()
-            .bestMatchFromAppearancesWithNames(&names)
-            .is_some_and(|name| &*name == unsafe { NSAppearanceNameDarkAqua });
+        let dark = crate::ui::style::Color::is_dark(self);
         let mix = |base: &Retained<NSColor>, fraction, ink: &NSColor| {
             base.blendedColorWithFraction_ofColor(fraction, ink)
                 .unwrap_or_else(|| base.clone())

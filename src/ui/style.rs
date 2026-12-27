@@ -1,5 +1,6 @@
 use objc2::rc::Retained;
 use objc2_app_kit::*;
+use objc2_foundation::NSArray;
 
 pub struct Font;
 impl Font {
@@ -45,6 +46,30 @@ impl Font {
 }
 pub struct Color;
 impl Color {
+    pub(crate) fn is_dark(view: &NSView) -> bool {
+        let names = NSArray::from_slice(&[
+            unsafe { NSAppearanceNameAqua },
+            unsafe { NSAppearanceNameDarkAqua },
+        ]);
+        view.effectiveAppearance()
+            .bestMatchFromAppearancesWithNames(&names)
+            .is_some_and(|name| &*name == unsafe { NSAppearanceNameDarkAqua })
+    }
+
+    pub(crate) fn settings_card(dark: bool) -> Retained<NSColor> {
+        if dark {
+            Self::settings_background()
+                .blendedColorWithFraction_ofColor(0.055, &Self::label())
+                .unwrap_or_else(NSColor::controlBackgroundColor)
+        } else {
+            NSColor::controlBackgroundColor()
+        }
+    }
+
+    pub(crate) fn settings_card_border(dark: bool) -> Retained<NSColor> {
+        if dark { NSColor::colorWithWhite_alpha(1.0, 0.10) } else { Self::separator() }
+    }
+
     pub fn label() -> Retained<NSColor> { NSColor::labelColor() }
 
     pub fn secondary_label() -> Retained<NSColor> { NSColor::secondaryLabelColor() }

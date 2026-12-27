@@ -210,8 +210,12 @@ define_class!(
 );
 
 pub(crate) fn row_hover(view: &NSView, hovered: bool) {
+    row_hover_opacity(view, if hovered { 0.7 } else { 0.0 });
+}
+
+pub(crate) fn row_hover_opacity(view: &NSView, opacity: f32) {
     if let Some(layer) = view.layer() {
-        crate::ui::motion::set_opacity(view, &layer, if hovered { 0.7 } else { 0.0 });
+        crate::ui::motion::set_opacity(view, &layer, opacity);
     }
 }
 
@@ -251,7 +255,8 @@ define_class!(
             let fill = if self.ivars().highlight {
                 NSColor::quaternarySystemFillColor()
             } else {
-                NSColor::controlBackgroundColor()
+                use crate::ui::style::Color;
+                Color::settings_card(Color::is_dark(self))
             };
             fill.setFill();
             NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, radius, radius).fill();

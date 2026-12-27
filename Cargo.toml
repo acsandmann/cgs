@@ -1,6 +1,6 @@
 [package]
 name = "cgs"
-version = "0.7.4"
+version = "0.7.5"
 description = "Modular macOS APIs for AppKit, SkyLight, Core Animation and screen capture"
 license = "GPL-3.0"
 edition = "2024"
@@ -8,6 +8,11 @@ edition = "2024"
 [features]
 default = []
 tracing = ["dep:tracing"]
+service = ["dep:libc"]
+updates = [
+    "tracing", "service", "dep:serde_json", "dep:objc2-core-graphics",
+    "objc2-core-graphics/CGEventSource", "objc2-core-graphics/CGEventTypes",
+]
 window-server = [
     "dep:objc2-core-foundation", "dep:objc2-core-graphics",
 ]
@@ -45,7 +50,7 @@ switcher = [
     "objc2-quartz-core/CAMediaTimingFunction", "objc2-quartz-core/CATextLayer",
 ]
 ui = [
-    "objc2-quartz-core/block2",
+    "objc2-quartz-core/block2", "objc2-quartz-core/CATransform3D",
     "layers", "dep:block2", "tracing", "dep:objc2-core-graphics", "dep:objc2-app-kit",
     "objc2-quartz-core/CAAnimation", "objc2-quartz-core/CAGradientLayer",
     "objc2-quartz-core/CAMediaTiming", "objc2-quartz-core/CAMediaTimingFunction",
@@ -69,7 +74,7 @@ ui = [
     "objc2-app-kit/NSTabViewItem", "objc2-app-kit/NSSegmentedCell", "objc2-app-kit/NSPopUpButton",
     "objc2-app-kit/NSPopUpButtonCell", "objc2-app-kit/NSComboBox", "objc2-app-kit/NSTextField",
     "objc2-app-kit/NSTextFieldCell", "objc2-app-kit/NSText", "objc2-app-kit/NSTextView",
-    "objc2-app-kit/NSTextContainer", "objc2-app-kit/NSSearchField", "objc2-app-kit/NSTokenField",
+    "objc2-app-kit/NSTextContainer", "objc2-app-kit/NSTextAttachment", "objc2-app-kit/NSSearchField", "objc2-app-kit/NSTokenField",
     "objc2-app-kit/NSHapticFeedback", "objc2-app-kit/NSSlider", "objc2-app-kit/NSSliderCell",
     "objc2-app-kit/NSStepper", "objc2-app-kit/NSColor", "objc2-app-kit/NSColorSpace",
     "objc2-app-kit/NSColorWell", "objc2-app-kit/NSFont", "objc2-app-kit/NSFontDescriptor",
@@ -99,6 +104,7 @@ ui = [
 
 [dependencies]
 libc = { optional = true, version = "0.2" }
+serde_json = { optional = true, version = "1" }
 objc2-io-surface = { optional = true, version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }
 objc2-metal = { optional = true, version = "0.3.2", features = ["objc2-io-surface"] }
 objc2-screen-capture-kit = { optional = true, version = "0.3.2", default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCScreenshotManager", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
@@ -124,6 +130,7 @@ name = "metal_preview"
 required-features = ["screencapture"]
 
 [dev-dependencies]
+tempfile = "3"
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CAAnimation", "CAMediaTiming"] }
 multitouch = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGWindow", "CGEvent", "CGEventTypes", "CGDirectDisplay"] }

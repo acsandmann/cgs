@@ -8,7 +8,7 @@ use objc2_app_kit::*;
 use objc2_foundation::{NSArray, NSString};
 
 use super::button::action_button_bezel;
-use crate::ui::Ui;
+use crate::ui::{CGPoint, CGRect, CGSize, Ui};
 use crate::ui::bridge::ActionTarget;
 use crate::ui::view::{NativeControl, NativeView};
 
@@ -36,6 +36,7 @@ enum PopupStyle {
 pub(crate) struct PopupState {
     style: std::cell::Cell<PopupStyle>,
     hovered: std::cell::Cell<bool>,
+    pill: RefCell<Option<Retained<objc2_quartz_core::CALayer>>>,
 }
 define_class!(
     #[unsafe(super(NSPopUpButton))]
@@ -63,20 +64,33 @@ define_class!(
             unsafe { let _: () = msg_send![super(self), viewDidHide]; }
             self.hover(false);
         }
+        #[unsafe(method(setEnabled:))]
+        fn set_enabled(&self, enabled: bool) {
+            unsafe { let _: () = msg_send![super(self), setEnabled: enabled]; }
+            self.hover(self.ivars().hovered.get());
+        }
+        #[unsafe(method(layout))]
+        fn layout_popup(&self) {
+            unsafe { let _: () = msg_send![super(self), layout]; }
+            self.update_pill();
+        }
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance]; }
+            self.update_pill();
+        }
         #[unsafe(method(drawRect:))]
         fn draw(&self, dirty: crate::ui::CGRect) {
             let style = self.ivars().style.get();
             if style != PopupStyle::Standard {
                 let bounds = self.bounds();
                 let inline = style == PopupStyle::Inline;
-                let hovered = self.ivars().hovered.get() && self.isEnabled();
                 let size = if inline { 16.0 } else { 20.0 };
-                let width = if hovered && !inline { bounds.size.width } else { size };
-                let rect = crate::ui::CGRect::new(
-                    crate::ui::CGPoint::new(bounds.size.width - width, (bounds.size.height - size) / 2.0),
-                    crate::ui::CGSize::new(width, size),
+                let rect = CGRect::new(
+                    CGPoint::new(bounds.size.width - size, (bounds.size.height - size) / 2.0),
+                    CGSize::new(size, size),
                 );
-                let alpha = if !inline { 0.09 } else if hovered { 0.11 } else { 0.05 };
+                let alpha = if inline { 0.05 } else { 0.08 };
                 NSColor::labelColor().colorWithAlphaComponent(alpha).setFill();
                 NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, size / 2.0, size / 2.0).fill();
             }
@@ -103,16 +117,49 @@ impl SettingsPopup {
     pub(crate) fn settings_style(&self) {
         if self.ivars().style.get() == PopupStyle::Standard {
             self.ivars().style.set(PopupStyle::Settings);
+            self.setWantsLayer(true);
+            if let Some(layer) = self.layer() {
+                let pill = objc2_quartz_core::CALayer::layer();
+                pill.setOpacity(0.0);
+                layer.insertSublayer_atIndex(&pill, 0);
+                self.ivars().pill.replace(Some(pill));
+            }
             crate::ui::view::track_hover(self);
             self.setBordered(false);
             self.setControlSize(NSControlSize::Regular);
             self.invalidateIntrinsicContentSize();
         }
+        self.update_pill();
+    }
+
+    fn update_pill(&self) {
+        use objc2_quartz_core::CATransaction;
+
+        let Some(pill) = self.ivars().pill.borrow().clone() else { return };
+        let bounds = self.bounds().size;
+        let (width, height) = match self.ivars().style.get() {
+            PopupStyle::Standard => return,
+            PopupStyle::Settings => (bounds.width, 20.0),
+            PopupStyle::Inline => (16.0, 16.0),
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        pill.setFrame(CGRect::new(
+            CGPoint::new(bounds.width - width, (bounds.height - height) / 2.0),
+            CGSize::new(width, height),
+        ));
+        pill.setCornerRadius(height / 2.0);
+        self.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
+            pill.setBackgroundColor(Some(&NSColor::labelColor().colorWithAlphaComponent(0.085).CGColor()));
+        }));
+        CATransaction::commit();
     }
 
     fn hover(&self, hovered: bool) {
-        if self.ivars().hovered.replace(hovered) != hovered {
-            NSView::setNeedsDisplay(self, true);
+        self.ivars().hovered.set(hovered);
+        if let Some(pill) = self.ivars().pill.borrow().as_ref() {
+            let opacity = if hovered && self.isEnabled() { 1.0 } else { 0.0 };
+            crate::ui::motion::set_opacity(self, pill, opacity);
         }
     }
 }
@@ -186,6 +233,7 @@ impl Popup {
         if let Some(native) = self.native.downcast_ref::<SettingsPopup>() {
             native.settings_style();
             native.ivars().style.set(PopupStyle::Inline);
+            native.update_pill();
             native.setAlignment(NSTextAlignment::Left);
             if let Some(cell) = native.cell().and_then(|cell| cell.downcast::<NSPopUpButtonCell>().ok()) {
                 cell.setArrowPosition(NSPopUpArrowPosition::NoArrow);

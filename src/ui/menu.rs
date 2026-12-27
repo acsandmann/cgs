@@ -5,11 +5,11 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::*;
-use objc2_foundation::NSString;
+use objc2_foundation::{NSAttributedString, NSMutableAttributedString, NSRange, NSString};
 
 use crate::ui::bridge::{ActionTarget, DelegateBridge, Event};
 use crate::ui::view::NativeView;
-use crate::ui::{CGPoint, Ui};
+use crate::ui::{CGPoint, CGRect, Ui};
 
 pub struct MenuItem {
     native: Retained<NSMenuItem>,
@@ -236,4 +236,25 @@ impl Drop for StatusItem {
         self.native.setMenu(None);
         NSStatusBar::systemStatusBar().removeStatusItem(&self.native);
     }
+}
+
+/// A status item's title with a symbol after it. A status button centers its title and image,
+/// so anything that trails them has to be part of the title.
+pub fn title_with_symbol(title: &str, symbol: &NSImage) -> Retained<NSMutableAttributedString> {
+    let font = NSFont::menuBarFontOfSize(0.0);
+    let size = symbol.size();
+    let attachment = NSTextAttachment::new();
+    attachment.setImage(Some(symbol));
+    attachment.setBounds(CGRect::new(
+        CGPoint::new(0.0, (font.capHeight() - size.height) / 2.0),
+        size,
+    ));
+    let text = NSMutableAttributedString::from_nsstring(&NSString::from_str(&format!("{title} ")));
+    text.appendAttributedString(&NSAttributedString::attributedStringWithAttachment(&attachment));
+    let all = NSRange::new(0, text.length());
+    unsafe {
+        text.addAttribute_value_range(NSFontAttributeName, &font, all);
+        text.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::labelColor(), all);
+    }
+    text
 }

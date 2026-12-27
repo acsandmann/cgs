@@ -17,6 +17,8 @@ pub mod settings;
 pub mod style;
 pub mod tabs;
 pub mod text;
+#[cfg(feature = "updates")]
+pub mod updates;
 pub mod view;
 pub mod window;
 

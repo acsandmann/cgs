@@ -7,10 +7,14 @@ pub mod compositor;
 pub mod layers;
 #[cfg(any(feature = "cover", feature = "screencapture"))]
 pub mod screencapture;
+#[cfg(feature = "service")]
+pub mod service;
 #[cfg(feature = "switcher")]
 pub mod switcher;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(feature = "updates")]
+pub mod updates;
 
 #[cfg(any(feature = "layers", feature = "window-server"))]
 pub use objc2_core_foundation::{CGPoint, CGRect, CGSize};

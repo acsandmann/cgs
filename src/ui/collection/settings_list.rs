@@ -6,7 +6,7 @@ use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::NSString;
 
-use crate::ui::Ui;
+use crate::ui::{CGPoint, Ui};
 use crate::ui::collection::Table;
 use crate::ui::layout::{VStack, uniform_insets};
 use crate::ui::text::Label;
@@ -20,6 +20,9 @@ struct SettingsCellContent {
     icon: Option<Retained<NSImageView>>,
     chevron: Option<Retained<NSImageView>>,
     button: Option<Rc<crate::ui::controls::Button>>,
+    external: bool,
+    hovered: Cell<bool>,
+    pressed: Cell<bool>,
     highlight: View,
     divider: crate::ui::layout::Divider,
     index: Rc<Cell<usize>>,
@@ -35,6 +38,25 @@ define_class!(
         fn entered(&self, _: &NSEvent) { self.hover(true); }
         #[unsafe(method(mouseExited:))]
         fn exited(&self, _: &NSEvent) { self.hover(false); }
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let cell = self.ivars();
+            let clickable = cell.chevron.is_some() || cell.button.is_some();
+            if clickable {
+                cell.pressed.set(true);
+                self.refresh();
+            }
+            unsafe { let _: () = msg_send![super(self), mouseDown: event]; }
+            if clickable && self.ivars().pressed.replace(false) {
+                self.refresh();
+            }
+        }
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            self.ivars().pressed.set(false);
+            self.refresh();
+            unsafe { let _: () = msg_send![super(self), mouseUp: event]; }
+        }
         #[unsafe(method(viewDidHide))]
         fn hidden(&self) {
             unsafe { let _: () = msg_send![super(self), viewDidHide]; }
@@ -46,12 +68,37 @@ impl SettingsListCell {
     // Keep the card continuous across rows, including during native selection and drag.
     fn hover(&self, hovered: bool) {
         let cell = self.ivars();
-        crate::ui::view::row_hover(cell.highlight.ns_view(), hovered);
+        cell.hovered.set(hovered);
+        if !hovered {
+            cell.pressed.set(false);
+        }
+        self.refresh();
+    }
+
+    fn refresh(&self) {
+        let cell = self.ivars();
+        let hovered = cell.hovered.get();
+        let opacity = if cell.pressed.get() { 1.0 } else if hovered { 0.7 } else { 0.0 };
+        crate::ui::view::row_hover_opacity(cell.highlight.ns_view(), opacity);
         let tint = if hovered { NSColor::controlAccentColor() } else { NSColor::secondaryLabelColor() };
-        if let Some(chevron) = &cell.chevron {
+        let indicator: &NSView = if let Some(chevron) = &cell.chevron {
             chevron.setContentTintColor(Some(&tint));
+            chevron
         } else if let Some(button) = &cell.button {
             button.ns_button().setContentTintColor(Some(&tint));
+            button.ns_button()
+        } else {
+            return;
+        };
+        if let Some(layer) = indicator.layer() {
+            let offset = if !hovered {
+                CGPoint::ZERO
+            } else if cell.external {
+                CGPoint::new(2.0, if layer.isGeometryFlipped() { -2.0 } else { 2.0 })
+            } else {
+                CGPoint::new(2.5, 0.0)
+            };
+            crate::ui::motion::nudge(indicator, &layer, offset, crate::ui::motion::QUICK);
         }
     }
 
@@ -76,6 +123,7 @@ impl SettingsListCell {
         });
         let chevron = navigation.then(|| {
             let image = NSImageView::new(ui.mtm());
+            image.setWantsLayer(true);
             image.setImage(
                 crate::ui::image::Symbol::named(if external {
                     "arrow.up.right"
@@ -100,6 +148,7 @@ impl SettingsListCell {
                         }
                     }),
             );
+            button.ns_button().setWantsLayer(true);
             button.ns_button().setBordered(false);
             button.control_size(NSControlSize::Small);
             button.width(16.0);
@@ -139,6 +188,9 @@ impl SettingsListCell {
                     icon,
                     chevron,
                     button,
+                    external,
+                    hovered: Cell::new(false),
+                    pressed: Cell::new(false),
                     highlight: View::row_highlight(ui),
                     divider: crate::ui::layout::Divider::new(ui),
                     index,

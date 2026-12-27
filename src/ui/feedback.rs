@@ -19,6 +19,13 @@ impl ProgressIndicator {
         Self(native)
     }
 
+    /// A horizontal bar. Call `fraction` or `indeterminate` as the work allows.
+    pub fn bar(ui: &Ui) -> Self {
+        let native = NSProgressIndicator::new(ui.mtm());
+        native.setStyle(NSProgressIndicatorStyle::Bar);
+        Self(native)
+    }
+
     pub fn start(&self) {
         unsafe {
             self.0.startAnimation(None);
@@ -29,6 +36,12 @@ impl ProgressIndicator {
         unsafe {
             self.0.stopAnimation(None);
         }
+    }
+
+    /// Show that work continues without a measurable end.
+    pub fn indeterminate(&self) {
+        self.0.setIndeterminate(true);
+        self.start();
     }
 
     pub fn fraction(&self, value: f64) {

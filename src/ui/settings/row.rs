@@ -3,11 +3,12 @@ use std::rc::Rc;
 
 use objc2::Message;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSSlider, NSTextField, NSView};
+use objc2_app_kit::{NSAnimationContext, NSColor, NSSlider, NSTextField, NSView};
 
 use crate::ui::Ui;
 use crate::ui::controls::{Button, Checkbox, InfoButton};
 use crate::ui::layout::{Disclosure, Grid, HStack, Spacer, VStack};
+use crate::ui::motion;
 use crate::ui::settings::{Validation, ValidationMessage};
 use crate::ui::text::{Caption, SecondaryLabel, WrappingLabel};
 use crate::ui::view::{NativeControl, NativeView};
@@ -138,6 +139,13 @@ impl SettingsRow {
         self.description_view(caption)
     }
 
+    /// Say below the label why the setting is unavailable.
+    pub fn warning(self, text: &str) -> Self {
+        let caption = Caption::new(&self.ui, text);
+        caption.ns_text_field().setTextColor(Some(&NSColor::systemOrangeColor()));
+        self.description_view(caption)
+    }
+
     /// Show `view` below the label, such as a caption its owner keeps current.
     pub fn description_view(mut self, view: impl NativeView) -> Self {
         self.label = Rc::new(VStack::new(&self.ui).spacing(4.0).push(self.label).push(view));
@@ -245,17 +253,47 @@ impl RowVisibility {
         let Some(row) = grid.cellForView(&label).and_then(|cell| cell.row()) else {
             return;
         };
+        if row.isHidden() == hidden {
+            return;
+        }
         let index = grid.indexOfRow(&row);
-        row.setHidden(hidden);
         // A divider sits above every row but the first; the first row's follows it.
         let divider = if index > 0 { index - 1 } else { index + 1 };
-        if divider < grid.numberOfRows()
+        let divider_row = (divider < grid.numberOfRows()
             && grid
                 .cellAtColumnIndex_rowIndex(0, divider)
                 .contentView()
-                .is_some_and(|view| view.downcast_ref::<objc2_app_kit::NSBox>().is_some())
-        {
-            grid.rowAtIndex(divider).setHidden(hidden);
+                .is_some_and(|view| view.downcast_ref::<objc2_app_kit::NSBox>().is_some()))
+            .then(|| grid.rowAtIndex(divider));
+        let apply = || {
+            row.setHidden(hidden);
+            if let Some(divider) = &divider_row {
+                divider.setHidden(hidden);
+            }
+        };
+        if !motion::enabled(&grid) {
+            apply();
+            return;
+        }
+        let root = grid.window().and_then(|window| window.contentView())
+            .or_else(|| unsafe { grid.superview() });
+        if let Some(root) = &root {
+            root.layoutSubtreeIfNeeded();
+        }
+        NSAnimationContext::beginGrouping();
+        let ctx = NSAnimationContext::currentContext();
+        motion::configure(&ctx, motion::STANDARD);
+        ctx.setAllowsImplicitAnimation(true);
+        apply();
+        if let Some(root) = root {
+            root.layoutSubtreeIfNeeded();
+        }
+        NSAnimationContext::endGrouping();
+        if !hidden {
+            motion::appear(&label, 0.0, motion::STANDARD);
+            if row.numberOfCells() > 1 && let Some(value) = row.cellAtIndex(1).contentView() {
+                motion::appear(&value, 0.0, motion::STANDARD);
+            }
         }
     }
 }

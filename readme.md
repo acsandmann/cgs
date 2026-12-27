@@ -26,7 +26,9 @@ cgs = { version = "0.6", features = ["window-server"] }
 | `cover` | `cgs::screencapture::cover` | Screenshot-backed covers. Includes `compositor` and ScreenCaptureKit without Metal. |
 | `screencapture` | `cgs::screencapture::preview` | Live capture, desktop snapshots, IOSurface layers and Metal rendering. Includes `compositor`. |
 | `switcher` | `cgs::switcher` | Live window switcher with `screencapture` and a subset of AppKit for icons and fonts. |
-| `tracing` | | Window release diagnostics. Included by `ui` and `screencapture`. |
+| `updates` | `cgs::updates` | Updates an app from GitHub releases through Homebrew, on request or automatically. Adds `cgs::ui::updates` with `ui`. Includes `service`. |
+| `service` | `cgs::service` | Installs and controls a launchd service for the current user. |
+| `tracing` | | Window release diagnostics. Included by `ui`, `screencapture` and `updates`. |
 
 For layer-backed borders, enable `compositor`. Both window features keep AppKit,
 ScreenCaptureKit and Metal out of the dependency tree.

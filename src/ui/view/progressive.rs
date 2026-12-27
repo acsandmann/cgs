@@ -60,9 +60,7 @@ define_class!(
 );
 impl BlurView {
     fn update_tint(&self) {
-        let names = NSArray::from_slice(&[unsafe { NSAppearanceNameAqua }, unsafe { NSAppearanceNameDarkAqua }]);
-        let dark = self.effectiveAppearance().bestMatchFromAppearancesWithNames(&names)
-            .is_some_and(|name| &*name == unsafe { NSAppearanceNameDarkAqua });
+        let dark = crate::ui::style::Color::is_dark(self);
         // Resolve semantic colors in this view's appearance, including when the
         // window overrides the system theme. Black creates a conspicuous dark
         // band; matching the pane keeps the fade neutral and hides ghost text.

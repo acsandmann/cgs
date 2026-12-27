@@ -8,7 +8,7 @@ use objc2_app_kit::{
 };
 
 use super::prepare;
-use crate::ui::Ui;
+use crate::ui::{CGPoint, Ui};
 use crate::ui::motion;
 use crate::ui::view::{NativeView, View};
 
@@ -76,6 +76,20 @@ impl PageHost {
     /// Show a page the caller keeps cached. Leaving it parks it hidden, so returning only
     /// unhides it and preserves its layout, scroll position and editing state.
     pub fn set_cached_page(&self, page: Rc<dyn NativeView>) {
+        let y = if self.ns_view().layer().is_some_and(|l| l.isGeometryFlipped()) {
+            5.0
+        } else {
+            -5.0
+        };
+        self.set_cached_page_with_transition(page, CGPoint::new(0.0, y), 0.45);
+    }
+
+    fn set_cached_page_with_transition(
+        &self,
+        page: Rc<dyn NativeView>,
+        offset: CGPoint,
+        from_opacity: f32,
+    ) {
         if self.is_current(page.ns_view()) {
             return;
         }
@@ -92,7 +106,7 @@ impl PageHost {
         }
         // Fade the host once, without snapshots or keeping the outgoing page interactive.
         if replacing {
-            motion::appear(self.ns_view(), 0.55, motion::STANDARD);
+            motion::settle(self.ns_view(), from_opacity, offset, motion::STANDARD);
         }
         *self.cached.borrow_mut() = Some(Rc::downgrade(&page));
         *self.page.borrow_mut() = Some(Box::new(page));
@@ -293,11 +307,13 @@ impl NavigationHost {
         *self.root.borrow_mut() = Some(page);
     }
 
-    pub fn push(&self, page: Rc<dyn NativeView>) { self.host.set_cached_page(page); }
+    pub fn push(&self, page: Rc<dyn NativeView>) {
+        self.host.set_cached_page_with_transition(page, CGPoint::new(14.0, 0.0), 0.35);
+    }
 
     pub fn pop(&self) {
         if let Some(root) = self.root.borrow().as_ref() {
-            self.host.set_cached_page(root.clone());
+            self.host.set_cached_page_with_transition(root.clone(), CGPoint::new(-14.0, 0.0), 0.35);
         }
     }
 }

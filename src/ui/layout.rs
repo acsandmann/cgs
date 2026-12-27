@@ -7,6 +7,7 @@ use objc2_app_kit::*;
 use objc2_foundation::NSArray;
 
 use crate::ui::motion;
+use crate::ui::style::Color;
 use crate::ui::view::{Metrics, NativeView, View, prepare};
 use crate::ui::{Insets, Ui};
 
@@ -341,9 +342,58 @@ impl NativeView for Divider {
     fn ns_view(&self) -> &NSView { &self.0 }
 }
 
+struct GroupSurface {
+    custom_fill: Cell<bool>,
+    updating: Cell<bool>,
+}
+
+define_class!(
+    #[unsafe(super(NSBox))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CgsGroupBox"]
+    #[ivars = GroupSurface]
+    struct CgsGroupBox;
+
+    impl CgsGroupBox {
+        #[unsafe(method(setFillColor:))]
+        fn set_fill_color(&self, color: &NSColor) {
+            if !self.ivars().updating.get() {
+                self.ivars().custom_fill.set(true);
+            }
+            unsafe { let _: () = msg_send![super(self), setFillColor: color]; }
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn moved(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidMoveToWindow]; }
+            self.update_surface();
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance]; }
+            self.update_surface();
+        }
+    }
+);
+
+impl CgsGroupBox {
+    fn update_surface(&self) {
+        self.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
+            let dark = Color::is_dark(self);
+            self.setBorderColor(&Color::settings_card_border(dark));
+            if !self.ivars().custom_fill.get() {
+                self.ivars().updating.set(true);
+                self.setFillColor(&Color::settings_card(dark));
+                self.ivars().updating.set(false);
+            }
+        }));
+    }
+}
+
 /// A quiet native group surface; semantic fill follows the window appearance.
 pub struct GroupBox {
-    native: Retained<NSBox>,
+    native: Retained<CgsGroupBox>,
     _content: Box<dyn NativeView>,
 }
 impl GroupBox {
@@ -357,19 +407,21 @@ impl GroupBox {
     }
 
     pub fn with_insets(ui: &Ui, content: impl NativeView, insets: Insets) -> Self {
-        let native = NSBox::new(ui.mtm());
+        let surface = GroupSurface { custom_fill: Cell::new(false), updating: Cell::new(true) };
+        let native: Retained<CgsGroupBox> = unsafe {
+            msg_send![super(CgsGroupBox::alloc(ui.mtm()).set_ivars(surface)), init]
+        };
         native.setBoxType(NSBoxType::Custom);
         native.setTitlePosition(NSTitlePosition::NoTitle);
         native.setBorderWidth(0.5);
-        native.setBorderColor(&NSColor::separatorColor());
         native.setCornerRadius(Metrics::CARD_RADIUS);
-        native.setFillColor(&NSColor::controlBackgroundColor());
         // Animate the group boundary with an explicitly layer-backed child subtree.
         native.setWantsLayer(content.ns_view().wantsLayer());
         native.setContentViewMargins(crate::ui::CGSize::new(0.0, 0.0));
         let host = native.contentView().unwrap();
         host.addSubview(content.ns_view());
         crate::ui::view::pin(&host, content.ns_view(), insets);
+        native.update_surface();
         Self {
             native,
             _content: Box::new(content),
@@ -636,6 +688,9 @@ impl Disclosure {
                 context.setAllowsImplicitAnimation(animate);
                 if callback.borrow_mut()(expanded) {
                     view.setHidden(!expanded);
+                    if expanded {
+                        motion::appear(&view, 0.0, motion::STANDARD);
+                    }
                     if let Some(arrow) = weak_arrow.load() {
                         arrow.setState(if expanded { 1 } else { 0 });
                     }

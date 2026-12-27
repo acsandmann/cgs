@@ -2120,6 +2120,13 @@ fn frame_timer_and_accessibility_observer_teardown(ui: &Ui) {
         drop(observer);
 
         // Self-rescheduling through a nested run-loop pump must fire both ticks.
+        let pump_until = |ticks: &Cell<i32>, target: i32| {
+            let deadline = std::time::Instant::now() + Duration::from_millis(250);
+            let run_loop = objc2_foundation::NSRunLoop::mainRunLoop();
+            while ticks.get() < target && std::time::Instant::now() < deadline {
+                run_loop.runUntilDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.005));
+            }
+        };
         let ticks = Rc::new(Cell::new(0));
         let timer = Rc::new(FrameTimer::new(ui));
         let (timer_ref, ticks_ref) = (Rc::downgrade(&timer), ticks.clone());
@@ -2130,12 +2137,10 @@ fn frame_timer_and_accessibility_observer_teardown(ui: &Ui) {
                 timer.schedule(Duration::from_millis(5), move || {
                     inner_ticks.set(inner_ticks.get() + 1);
                 });
-                objc2_foundation::NSRunLoop::mainRunLoop()
-                    .runUntilDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.03));
+                pump_until(&ticks_ref, 2);
             }
         });
-        objc2_foundation::NSRunLoop::mainRunLoop()
-            .runUntilDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.05));
+        pump_until(&ticks, 2);
         assert_eq!(ticks.get(), 2);
     });
     assert_eq!(Rc::strong_count(&owner), 1);
@@ -2285,6 +2290,93 @@ fn settings_motion_preserves_immediate_state(ui: &Ui) {
     window.close();
 }
 
+fn navigation_motion_preserves_opacity(ui: &Ui) {
+    let host = Rc::new(cgs::ui::view::NavigationHost::new(ui));
+    host.set_root(Rc::new(SettingsPage::new(ui, "Root")));
+    let window = Window::new(ui).content(host.clone());
+    window.ns_window().orderFrontRegardless();
+    let layer = host.ns_view().layer().unwrap();
+    let animated = !objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .accessibilityDisplayShouldReduceMotion();
+    let check_transition = || {
+        assert_eq!(layer.opacity(), 1.0);
+        for key in ["cgs.fade", "cgs.slide.x"] {
+            let key = NSString::from_str(key);
+            assert_eq!(unsafe { layer.animationForKey(&key) }.is_some(), animated);
+            // A push animation must not satisfy the subsequent pop assertion.
+            layer.removeAnimationForKey(&key);
+        }
+    };
+    host.push(Rc::new(SettingsPage::new(ui, "Detail")));
+    check_transition();
+    host.pop();
+    check_transition();
+    window.close();
+}
+
+fn info_hover_cancels_before_presentation(ui: &Ui) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let shown = Arc::new(AtomicBool::new(false));
+    let flag = shown.clone();
+    let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(objc2_app_kit::NSPopoverWillShowNotification),
+            None,
+            None,
+            &block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+                flag.store(true, Ordering::Relaxed);
+            }),
+        )
+    };
+    let probes = autoreleasepool(|_| {
+        let window = Window::new(ui).content(cgs::ui::view::View::new(ui));
+        let content = window.ns_window().contentView().unwrap();
+        let exited = InfoButton::new(ui, "Exit", "Details");
+        let hidden = InfoButton::new(ui, "Hide", "Details");
+        let dropped = InfoButton::new(ui, "Drop", "Details");
+        let buttons = [&exited, &hidden, &dropped];
+        let probes = buttons.map(|button| Weak::new(button.ns_view()));
+        for (index, button) in buttons.into_iter().enumerate() {
+            content.addSubview(button.ns_view());
+            button.ns_view().setFrame(CGRect::new(
+                CGPoint::new(20.0 + 30.0 * index as f64, 20.0),
+                CGSize::new(16.0, 16.0),
+            ));
+        }
+        window.ns_window().orderFrontRegardless();
+        let event = event(0, "", Modifiers::empty());
+        exited.ns_view().mouseEntered(&event);
+        exited.ns_view().mouseExited(&event);
+        hidden.ns_view().mouseEntered(&event);
+        hidden.ns_view().setHidden(true);
+        hidden.ns_view().setHidden(false);
+        dropped.ns_view().mouseEntered(&event);
+        // Keep the native view attached so a stale timer could still present.
+        drop(dropped);
+        settle();
+        for probe in &probes {
+            probe.load().unwrap().removeFromSuperview();
+        }
+        window.close();
+        probes
+    });
+    unsafe { center.removeObserver(observer.as_ref()) };
+    assert!(!shown.load(Ordering::Relaxed), "cancelled hover presented help");
+    assert!(probes.iter().all(|probe| probe.load().is_none()));
+}
+
+fn group_box_preserves_custom_fill(ui: &Ui) {
+    let group = cgs::ui::layout::GroupBox::new(ui, Label::new(ui, "Custom"));
+    let native = group.ns_view().downcast_ref::<objc2_app_kit::NSBox>().unwrap();
+    let color = objc2_app_kit::NSColor::systemPurpleColor();
+    native.setFillColor(&color);
+    native.viewDidChangeEffectiveAppearance();
+    assert_eq!(native.fillColor(), color);
+}
+
 fn thumbnail_pickers_are_one_radio_group(ui: &Ui) {
     let selections = Rc::new(RefCell::new(Vec::new()));
     let activations = Rc::new(RefCell::new(Vec::new()));
@@ -2332,8 +2424,18 @@ fn thumbnail_pickers_are_one_radio_group(ui: &Ui) {
             .is_some_and(|value| value.boolValue())
     };
     assert!(value(&found[0]) && !value(&found[1]));
+    let second_ring = unsafe { previews[1].ns_view().superview() }.unwrap().layer().unwrap();
+    let pointer = event(0, "", Modifiers::empty());
+    found[1].mouseEntered(&pointer);
+    assert_eq!(second_ring.borderWidth(), 1.0);
+    found[1].mouseExited(&pointer);
+    assert_eq!(second_ring.borderWidth(), 0.0);
     // Arrow keys move the selection and report it; the ends don't wrap.
     group.keyDown(&event(124, "", Modifiers::empty()));
+    assert_eq!(second_ring.borderWidth(), 3.0);
+    found[1].mouseEntered(&pointer);
+    found[1].mouseExited(&pointer);
+    assert_eq!(second_ring.borderWidth(), 3.0);
     group.keyDown(&event(124, "", Modifiers::empty()));
     group.keyDown(&event(124, "", Modifiers::empty()));
     assert_eq!(*selections.borrow(), [1, 2]);
@@ -2660,6 +2762,9 @@ fn main() {
         header_and_list_hover_are_local(&ui);
         settings_hover_keeps_selection_and_hit_targets(&ui);
         settings_motion_preserves_immediate_state(&ui);
+        navigation_motion_preserves_opacity(&ui);
+        info_hover_cancels_before_presentation(&ui);
+        group_box_preserves_custom_fill(&ui);
         thumbnail_pickers_are_one_radio_group(&ui);
         numeric_fields_reject_invalid_commits(&ui);
         tables_materialize_only_the_viewport(&ui, false);

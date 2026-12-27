@@ -3,14 +3,18 @@ use std::rc::Rc;
 
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::*;
-use objc2_foundation::{NSArray, NSString};
+use objc2::runtime::AnyObject;
+use objc2_core_graphics::CGColor;
+use objc2_foundation::{NSArray, NSNumber, NSString};
+use objc2_quartz_core::CAGradientLayer;
 
 use crate::ui::collection::Table;
 use crate::ui::input::SearchField;
 use crate::ui::layout::{VStack, uniform_insets};
+use crate::ui::motion;
 use crate::ui::text::{Caption, Label, SubsectionTitle};
 use crate::ui::view::{HoverHighlight, NativeControl, NativeView, PageHost, View};
-use crate::ui::{CGSize, Insets, Ui};
+use crate::ui::{CGPoint, CGRect, CGSize, Insets, Ui};
 
 /// Back and forward history for typed settings destinations.
 pub struct SettingsHistory<T> {
@@ -87,6 +91,7 @@ enum SettingsRow<T> {
 /// A compact settings navigation list with a neutral, rounded selection.
 pub struct SettingsNavigation<T: Clone + PartialEq + 'static> {
     table: crate::ui::collection::Table<SettingsRow<T>>,
+    last_selected: Rc<Cell<isize>>,
 }
 
 impl<T: Clone + PartialEq + 'static> SettingsNavigation<T> {
@@ -133,9 +138,12 @@ impl<T: Clone + PartialEq + 'static> SettingsNavigation<T> {
             .rows(rows);
         *table_ref.borrow_mut() = Some(Weak::new(table.ns_table_view()));
         let native = Weak::new(table.ns_table_view());
+        let last_selected = Rc::new(Cell::new(-1));
+        let selection = last_selected.clone();
         let table = table.on_select_item(move |row| {
             if let Some(table) = native.load() {
-                update_settings_selection(&table);
+                let previous = selection.replace(table.selectedRow());
+                update_settings_selection(&table, previous);
             }
             if let Some(SettingsRow::Destination(item)) = row {
                 select(item.id);
@@ -154,7 +162,7 @@ impl<T: Clone + PartialEq + 'static> SettingsNavigation<T> {
         width.setPriority(499.0);
         width.setActive(true);
         table.max_width(280.0);
-        Self { table }
+        Self { table, last_selected }
     }
 
     pub fn set_selected(&self, id: &T) {
@@ -162,6 +170,12 @@ impl<T: Clone + PartialEq + 'static> SettingsNavigation<T> {
             matches!(self.table.row(index), Some(SettingsRow::Destination(item)) if &item.id == id)
         });
         self.table.set_selected(index);
+        // AppKit may already have delivered the selection callback synchronously.
+        let table = self.ns_table_view();
+        let previous = self.last_selected.replace(table.selectedRow());
+        if previous != table.selectedRow() {
+            update_settings_selection(table, previous);
+        }
     }
 
     pub fn accessibility_label(&self, label: &str) {
@@ -191,7 +205,7 @@ fn style_settings_cell(cell: &NSTableCellView, selected: bool) {
     }
 }
 
-fn update_settings_selection(table: &NSTableView) {
+fn update_settings_selection(table: &NSTableView, previous: isize) {
     let selected = table.selectedRow();
     for row in 0..table.numberOfRows() {
         if let Some(outer) = table.viewAtColumn_row_makeIfNecessary(0, row, row == selected)
@@ -201,6 +215,17 @@ fn update_settings_selection(table: &NSTableView) {
                 .and_then(|view| view.downcast::<NSTableCellView>().ok())
         {
             style_settings_cell(&cell, row == selected);
+            if row == selected && previous >= 0 && previous != selected && motion::enabled(table) {
+                let children = cell.subviews();
+                if let Some(highlight) = children.firstObject()
+                    && let Some(highlight) = highlight.downcast_ref::<HoverHighlight>()
+                    && let Some(layer) = highlight.layer()
+                {
+                    let dy = if selected > previous { -6.0 } else { 6.0 };
+                    let dy = if layer.isGeometryFlipped() { -dy } else { dy };
+                    motion::slide_layer(highlight, &layer, CGPoint::new(0.0, dy), motion::STANDARD);
+                }
+            }
         }
     }
 }
@@ -225,14 +250,31 @@ fn settings_destination_cell(
         native.setTextField(Some(label.ns_text_field()));
     }
     let badge = crate::ui::view::View::new(ui);
-    badge.width(20.0);
-    badge.height(20.0);
+    badge.width(21.0);
+    badge.height(21.0);
     badge.ns_view().setWantsLayer(true);
     if let Some(layer) = badge.ns_view().layer() {
         layer.setBackgroundColor(Some(&badge_color.color().CGColor()));
-        layer.setCornerRadius(5.0);
+        layer.setCornerRadius(5.5);
         layer.setBorderWidth(0.5);
-        layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.10).CGColor()));
+        layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.16).CGColor()));
+
+        let sheen = CAGradientLayer::layer();
+        sheen.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(21.0, 21.0)));
+        sheen.setCornerRadius(5.5);
+        sheen.setMasksToBounds(true);
+        sheen.setStartPoint(CGPoint::new(0.5, 1.0));
+        sheen.setEndPoint(CGPoint::new(0.5, 0.0));
+        let colors = [(1.0, 0.18), (1.0, 0.0), (0.0, 0.16)]
+            .map(|(white, alpha)| NSColor::colorWithWhite_alpha(white, alpha).CGColor());
+        // CAGradientLayer expects an untyped NSArray of CGColor objects.
+        let objects: [&AnyObject; 3] = colors.each_ref().map(|color| unsafe {
+            &*((&**color as *const CGColor).cast::<AnyObject>())
+        });
+        unsafe { sheen.setColors(Some(&NSArray::from_slice(&objects))) };
+        let locations = [0.0, 0.5, 1.0].map(NSNumber::new_f64);
+        sheen.setLocations(Some(&NSArray::from_retained_slice(&locations)));
+        layer.addSublayer(&sheen);
     }
     if let Some(image) = crate::ui::image::ImageView::symbol(ui, symbol) {
         image
