@@ -10,11 +10,11 @@ use objc2_core_graphics::{CGContext, CGError};
 use super::cg_ok;
 use super::private::{
     CGRegionCreateEmptyRegion, CGSNewRegionWithRect, CGSNewRegionWithRectList, G_CONNECTION,
-    SLSClearWindowTags, SLSFlushWindowContentRegion, SLSNewWindowWithOpaqueShapeAndContext,
-    SLSOrderWindow, SLSReleaseWindow, SLSSetWindowAlpha, SLSSetWindowBackgroundBlurRadius,
-    SLSSetWindowBackgroundBlurRadiusStyle, SLSSetWindowLevel, SLSSetWindowOpacity,
-    SLSSetWindowProperty, SLSSetWindowResolution, SLSSetWindowShape, SLSSetWindowSubLevel,
-    SLSSetWindowTags, SLWindowContextCreate, cid_t,
+    SLSClearWindowTags, SLSFlushWindowContentRegion, SLSGetWindowSubLevel,
+    SLSNewWindowWithOpaqueShapeAndContext, SLSOrderWindow, SLSReleaseWindow, SLSSetWindowAlpha,
+    SLSSetWindowBackgroundBlurRadius, SLSSetWindowBackgroundBlurRadiusStyle, SLSSetWindowLevel,
+    SLSSetWindowOpacity, SLSSetWindowProperty, SLSSetWindowResolution, SLSSetWindowShape,
+    SLSSetWindowSubLevel, SLSSetWindowTags, SLWindowContextCreate, cid_t,
 };
 
 type WindowId = u32;
@@ -275,6 +275,9 @@ impl CgsWindow {
         unsafe { cg_ok(SLSSetWindowSubLevel(self.connection, self.id, DEFAULT_SUBLEVEL)) }
             .map_err(CgsWindowError::Level)
     }
+
+    #[inline]
+    pub fn sublevel(&self) -> i32 { unsafe { SLSGetWindowSubLevel(self.connection, self.id) } }
 
     #[inline]
     pub fn set_sublevel(&self, sublevel: i32) -> Result<(), CgsWindowError> {

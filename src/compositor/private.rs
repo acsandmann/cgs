@@ -42,6 +42,7 @@ unsafe extern "C" {
     ) -> CGError;
     pub fn SLSSetWindowBackgroundBlurRadius(cid: cid_t, wid: u32, radius: c_int) -> CGError;
     pub fn SLSSetWindowLevel(cid: cid_t, wid: u32, level: c_int) -> CGError;
+    pub fn SLSGetWindowSubLevel(cid: cid_t, wid: u32) -> c_int;
     pub fn SLSSetWindowSubLevel(cid: cid_t, wid: u32, sub_level: c_int) -> CGError;
     pub fn SLSSetWindowOpacity(cid: cid_t, wid: u32, opaque: bool) -> CGError;
     pub fn SLSSetWindowShape(
