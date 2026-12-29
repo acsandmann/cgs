@@ -3,9 +3,9 @@ use std::cell::{Cell, RefCell};
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSBezierPath, NSColor, NSControl, NSControlSize, NSGraphicsContext,
-    NSLayoutAttribute, NSLayoutConstraint, NSLayoutRelation, NSUserInterfaceItemIdentification,
-    NSView, NSViewController,
+    NSAccessibility, NSAppearanceCustomization, NSBezierPath, NSColor, NSControl, NSControlSize,
+    NSGraphicsContext, NSLayoutAttribute, NSLayoutConstraint, NSLayoutRelation,
+    NSUserInterfaceItemIdentification, NSView, NSViewController,
 };
 use objc2_foundation::NSString;
 
@@ -279,7 +279,7 @@ define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "CgsSettingsColorView"]
-    #[ivars = fn() -> Retained<NSColor>]
+    #[ivars = fn(bool) -> Retained<NSColor>]
     struct SettingsColorView;
     impl SettingsColorView {
         #[unsafe(method(wantsUpdateLayer))]
@@ -287,8 +287,16 @@ define_class!(
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
             use objc2::DefinedClass;
-            let color = self.ivars()();
-            if let Some(layer) = self.layer() { layer.setBackgroundColor(Some(&color.CGColor())); }
+            let Some(layer) = self.layer() else { return };
+            self.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
+                let color = self.ivars()(crate::ui::style::Color::is_dark(self));
+                layer.setBackgroundColor(Some(&color.CGColor()));
+            }));
+        }
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance]; }
+            self.setNeedsDisplay(true);
         }
     }
 );
@@ -307,10 +315,11 @@ impl View {
 
     /// The adaptive detail-pane surface for custom settings layouts.
     pub fn settings_background(ui: &Ui) -> Self {
-        Self::settings_color(ui, crate::ui::style::Color::settings_background)
+        Self::settings_color(ui, crate::ui::style::Color::settings_background_for)
     }
 
-    pub(crate) fn settings_color(ui: &Ui, color: fn() -> Retained<NSColor>) -> Self {
+    /// A surface whose color depends on whether its appearance is dark.
+    pub(crate) fn settings_color(ui: &Ui, color: fn(bool) -> Retained<NSColor>) -> Self {
         let native: Retained<SettingsColorView> = unsafe {
             msg_send![
                 super(SettingsColorView::alloc(ui.mtm()).set_ivars(color)),
@@ -325,9 +334,7 @@ impl View {
     }
 
     /// Adaptive card fill for view-based collection cells.
-    pub fn settings_card(ui: &Ui) -> Self {
-        Self::card_surface(ui, false)
-    }
+    pub fn settings_card(ui: &Ui) -> Self { Self::card_surface(ui, false) }
 
     pub(crate) fn row_highlight(ui: &Ui) -> Self {
         let view = Self::card_surface(ui, true);
@@ -340,7 +347,10 @@ impl View {
     fn card_surface(ui: &Ui, highlight: bool) -> Self {
         let native: Retained<SettingsCardView> = unsafe {
             msg_send![
-                super(SettingsCardView::alloc(ui.mtm()).set_ivars(CardSurface { edges: Cell::new(0), highlight })),
+                super(
+                    SettingsCardView::alloc(ui.mtm())
+                        .set_ivars(CardSurface { edges: Cell::new(0), highlight })
+                ),
                 init
             ]
         };

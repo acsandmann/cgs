@@ -12,6 +12,7 @@ use objc2_quartz_core::{CALayer, CATransaction};
 
 use crate::ui::drawing::LayerHost;
 use crate::ui::motion;
+use crate::ui::style::Color;
 use crate::ui::view::NativeView;
 use crate::ui::{CGPoint, CGRect, CGSize, Ui};
 
@@ -83,7 +84,6 @@ impl PreviewView {
             // defined edge, so overlapping windows layer cleanly at thumbnail size.
             // Selection tints the desktop, and rings selectable previews with the accent.
             let selected = self.ivars().selected.get();
-            let surface = NSColor::controlBackgroundColor();
             let accent = NSColor::controlAccentColor();
             let label = NSColor::labelColor();
             let mix = |color: &NSColor, fraction: f64, ink: &NSColor| {
@@ -91,18 +91,20 @@ impl PreviewView {
                     .blendedColorWithFraction_ofColor(fraction, ink)
                     .unwrap_or_else(|| ink.colorWithAlphaComponent(fraction))
             };
-            // Light text means a dark appearance, including its high-contrast variant.
-            let dark = label
-                .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())
-                .is_some_and(|color| color.redComponent() > 0.5);
-            // A quiet neutral desktop; selection adds only a hint of the accent.
+            let dark = Color::is_dark(self);
+            // The desktop is a stage, so it recedes into a card and is outlined on a stage.
+            // Selection adds only a hint of the accent.
+            let stage = Color::settings_stage(dark);
             let background = if selected {
-                mix(&surface, if dark { 0.22 } else { 0.12 }, &accent)
+                mix(&stage, if dark { 0.22 } else { 0.12 }, &accent)
+            } else if dark {
+                stage
             } else {
-                mix(&surface, if dark { 0.06 } else { 0.07 }, &label)
+                mix(&stage, 0.03, &label)
             };
+            // Windows without chrome need more contrast than a card to read at this size.
             let tile = if dark {
-                mix(&surface, 0.22, &label)
+                mix(&Color::settings_card(true), 0.06, &label)
             } else {
                 NSColor::controlBackgroundColor()
             };
@@ -137,7 +139,7 @@ impl PreviewView {
                 if let Some(layer) = view.layer() {
                     let paper = if self.ivars().illustration {
                         if dark {
-                            mix(&NSColor::windowBackgroundColor(), 0.10, &label)
+                            Color::settings_card(true)
                         } else {
                             NSColor::controlBackgroundColor()
                         }

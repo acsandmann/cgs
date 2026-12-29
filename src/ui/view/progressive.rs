@@ -66,7 +66,7 @@ impl BlurView {
         // band; matching the pane keeps the fade neutral and hides ghost text.
         let _tx = LayerTransaction::disabled();
         self.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
-            let surface = crate::ui::style::Color::settings_background();
+            let surface = crate::ui::style::Color::settings_background_for(dark);
             let alpha = if dark { [0.82, 0.56, 0.16, 0.0] } else { [0.84, 0.56, 0.16, 0.0] };
             let colors = alpha.map(|alpha| surface.colorWithAlphaComponent(alpha).CGColor());
             let colors: Vec<&AnyObject> = colors.iter().map(|color| unsafe { &*((&**color as *const CGColor).cast()) }).collect();

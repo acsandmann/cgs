@@ -3,10 +3,12 @@ use std::cell::Cell;
 use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSColor, NSEvent, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSAccessibility, NSAppearanceCustomization, NSColor, NSEvent, NSTrackingArea,
+    NSTrackingAreaOptions, NSView,
 };
 
 use super::{NativeView, pin};
+use crate::ui::style::Color;
 use crate::ui::{CGRect, Ui, motion};
 
 /// AppKit retains the area and keeps its bounds in sync with the visible rect.
@@ -46,14 +48,15 @@ define_class!(
         fn wants_update_layer(&self) -> bool { true }
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            if let Some(layer) = self.layer() {
+            let Some(layer) = self.layer() else { return };
+            self.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
                 let fill = if self.ivars().toolbar {
                     NSColor::systemFillColor()
                 } else {
-                    NSColor::tertiarySystemFillColor()
+                    Color::settings_highlight(Color::is_dark(self))
                 };
                 layer.setBackgroundColor(Some(&fill.CGColor()));
-            }
+            }));
         }
         #[unsafe(method(mouseEntered:))]
         fn entered(&self, _: &NSEvent) { self.hover(true); }

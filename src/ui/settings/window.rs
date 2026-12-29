@@ -34,7 +34,7 @@ impl SettingsWindow {
         };
         window
             .native
-            .setBackgroundColor(Some(&crate::ui::style::Color::window_background()));
+            .setBackgroundColor(Some(&crate::ui::style::Color::settings_background()));
         // The scroll views provide the shared progressive backdrop. Keep the
         // native toolbar transparent so a second, opaque system backing cannot cover it.
         window.native.setTitlebarAppearsTransparent(true);

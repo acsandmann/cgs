@@ -178,6 +178,43 @@ fn numeric_fields_reject_invalid_commits(ui: &Ui) {
     stepper.setDoubleValue(1.0);
     action(&stepper);
     assert_eq!(*optional.borrow(), [Some(7.0)]);
+    steppers_have_equal_margins_in_their_bezels(ui);
+}
+
+fn steppers_have_equal_margins_in_their_bezels(ui: &Ui) {
+    use objc2_app_kit::{NSStepper, NSView};
+    fn visible_stepper(view: &NSView) -> Option<Retained<NSStepper>> {
+        view.subviews().iter().filter(|view| !view.isHidden()).find_map(|view| {
+            view.downcast_ref::<NSStepper>()
+                .map(|stepper| stepper.retain())
+                .or_else(|| visible_stepper(&view))
+        })
+    }
+    let field = NumberField::new(ui);
+    let number = cgs::ui::controls::NumberStepper::new(ui, 0.0, 10.0, 1.0);
+    // Wider than its content, so any slack must not reach the stepper.
+    field.width(90.0);
+    let window = Window::new(ui).content(VStack::new(ui).push(field).push(number));
+    let content = window.ns_window().contentView().unwrap();
+    content.layoutSubtreeIfNeeded();
+    let views = find::<objc2_app_kit::NSStackView>(&content).unwrap().arrangedSubviews();
+    assert_eq!(views.len(), 2);
+    for view in views {
+        let stepper = visible_stepper(&view).unwrap();
+        // The bezel holds the content stack, which holds the stepper.
+        let bezel = unsafe { stepper.superview().unwrap().superview() }.unwrap();
+        let rect = |view: &NSView| {
+            let parent = unsafe { view.superview() }.unwrap();
+            parent.convertRect_toView(view.alignmentRectForFrame(view.frame()), None)
+        };
+        let (inner, outer) = (rect(&stepper), rect(&bezel));
+        let margins = [
+            inner.origin.y - outer.origin.y,
+            outer.max().y - inner.max().y,
+            outer.max().x - inner.max().x,
+        ];
+        assert_eq!(margins, [3.0; 3], "outer {outer:?}, inner {inner:?}");
+    }
 }
 
 fn tables_materialize_only_the_viewport(ui: &Ui, reusable: bool) {

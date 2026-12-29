@@ -337,7 +337,7 @@ pub fn settings_sidebar_pane(
                 .push(search),
         )
         .push(content);
-    View::settings_color(ui, NSColor::controlBackgroundColor).safe_area_content(pane)
+    View::settings_color(ui, crate::ui::style::Color::settings_sidebar).safe_area_content(pane)
 }
 
 

@@ -1,7 +1,7 @@
 //! A settings page's live preview, above a status line and a Replay button.
 use std::rc::Rc;
 
-use objc2_app_kit::{NSBox, NSColor, NSControlSize, NSFocusRingType, NSStackViewDistribution};
+use objc2_app_kit::{NSControlSize, NSFocusRingType, NSStackViewDistribution};
 
 use crate::ui::controls::Button;
 use crate::ui::layout::{GroupBox, HStack, uniform_insets};
@@ -79,10 +79,7 @@ impl PreviewStage {
             button.on_click(move || f())
         };
         for card in self.cards {
-            let card = GroupBox::with_insets(&ui, replay(card), insets);
-            let surface = card.ns_view().downcast_ref::<NSBox>().unwrap();
-            surface.setFillColor(&NSColor::underPageBackgroundColor());
-            stage.add(card);
+            stage.add(GroupBox::stage_with_insets(&ui, replay(card), insets));
         }
         let footer = HStack::new(&ui).push(self.caption).spacer(&ui).push(replay(self.replay));
         Section::form(&ui, "").content(stage).footer(footer)

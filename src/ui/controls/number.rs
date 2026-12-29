@@ -127,7 +127,6 @@ impl NumberField {
         );
         let stepper = Stepper::new(ui).range(-1.0, 1.0).increment(1.0);
         stepper.ns_stepper().setControlSize(NSControlSize::Mini);
-        stepper.height(22.0);
         let reset = objc2::rc::Weak::new(stepper.ns_stepper());
         let stepper = stepper.on_change(move |delta| {
             if let Some(stepper) = reset.load() {
@@ -182,15 +181,21 @@ impl NumberField {
         field.ns_text_field().setDrawsBackground(false);
         field.ns_text_field().setAlignment(NSTextAlignment::Right);
         let content = HStack::new(ui)
-            .spacing(5.0)
+            .spacing(4.0)
+            .alignment(NSLayoutAttribute::CenterY)
+            // The value takes any extra width, keeping the stepper against the edge.
+            .distribution(NSStackViewDistribution::Fill)
             .insets(crate::ui::Insets {
                 left: 6.0,
-                right: 0.0,
+                // Matches the gap above and below a mini stepper.
+                right: 3.0,
                 top: 0.0,
                 bottom: 0.0,
             })
             .push(field.ns_view().retain())
             .push(stepper.ns_view().retain());
+        // `NumberStepper` and `hide_stepper` hide the stepper.
+        content.ns_stack_view().setDetachesHiddenViews(true);
         bezel.addSubview(content.ns_view());
         crate::ui::view::pin(&bezel, content.ns_view(), crate::ui::layout::uniform_insets(0.0));
         Self {
@@ -261,9 +266,7 @@ impl NumberField {
     /// Slider-backed inputs use the same bezel without redundant stepper arrows.
     pub fn hide_stepper(&self) {
         self.stepper.set_hidden(true);
-        self.content.ns_stack_view().setDetachesHiddenViews(true);
         self.content.ns_stack_view().setSpacing(0.0);
-        self.content.ns_stack_view().setDistribution(NSStackViewDistribution::Fill);
         self.content.ns_stack_view().setEdgeInsets(crate::ui::Insets {
             left: 6.0,
             right: 6.0,
@@ -345,7 +348,6 @@ impl NumberStepper {
                 }
             });
         stepper.ns_stepper().setControlSize(NSControlSize::Mini);
-        stepper.height(22.0);
         let weak = Weak::new(stepper.ns_stepper());
         let field = field.on_change(move |value| {
             if let Some(stepper) = weak.load() {

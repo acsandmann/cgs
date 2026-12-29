@@ -343,6 +343,7 @@ impl NativeView for Divider {
 }
 
 struct GroupSurface {
+    fill: fn(bool) -> Retained<NSColor>,
     custom_fill: Cell<bool>,
     updating: Cell<bool>,
 }
@@ -384,7 +385,7 @@ impl CgsGroupBox {
             self.setBorderColor(&Color::settings_card_border(dark));
             if !self.ivars().custom_fill.get() {
                 self.ivars().updating.set(true);
-                self.setFillColor(&Color::settings_card(dark));
+                self.setFillColor(&(self.ivars().fill)(dark));
                 self.ivars().updating.set(false);
             }
         }));
@@ -407,7 +408,25 @@ impl GroupBox {
     }
 
     pub fn with_insets(ui: &Ui, content: impl NativeView, insets: Insets) -> Self {
-        let surface = GroupSurface { custom_fill: Cell::new(false), updating: Cell::new(true) };
+        Self::surface(ui, content, insets, Color::settings_card)
+    }
+
+    /// The well behind a live preview, recessed below the page in the dark appearance.
+    pub fn stage_with_insets(ui: &Ui, content: impl NativeView, insets: Insets) -> Self {
+        Self::surface(ui, content, insets, Color::settings_stage)
+    }
+
+    fn surface(
+        ui: &Ui,
+        content: impl NativeView,
+        insets: Insets,
+        fill: fn(bool) -> Retained<NSColor>,
+    ) -> Self {
+        let surface = GroupSurface {
+            fill,
+            custom_fill: Cell::new(false),
+            updating: Cell::new(true),
+        };
         let native: Retained<CgsGroupBox> = unsafe {
             msg_send![super(CgsGroupBox::alloc(ui.mtm()).set_ivars(surface)), init]
         };

@@ -323,7 +323,7 @@ fn browser(ui: Ui, current: &str, reset: &str, choose: Choose) -> (Rc<Popover>, 
         .push(Divider::new(&ui))
         .push(footer.spacer(&ui).push(clear))
         .keep(submit);
-    let content = View::settings_color(&ui, NSColor::controlBackgroundColor)
+    let content = View::settings_color(&ui, |_| NSColor::controlBackgroundColor())
         .content(content, uniform_insets(12.0));
     content.width(348.0);
     let popover = Rc::new(Popover::new(&ui, content));

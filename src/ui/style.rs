@@ -1,6 +1,10 @@
+use std::ptr::NonNull;
+
+use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::{ClassType, msg_send};
 use objc2_app_kit::*;
-use objc2_foundation::NSArray;
+use objc2_foundation::{NSArray, NSString};
 
 pub struct Font;
 impl Font {
@@ -46,28 +50,69 @@ impl Font {
 }
 pub struct Color;
 impl Color {
-    pub(crate) fn is_dark(view: &NSView) -> bool {
+    /// Whether `view` draws in a dark appearance, including its high-contrast variant.
+    pub fn is_dark(view: &NSView) -> bool { Self::is_dark_in(&view.effectiveAppearance()) }
+
+    fn is_dark_in(appearance: &NSAppearance) -> bool {
         let names = NSArray::from_slice(&[
             unsafe { NSAppearanceNameAqua },
             unsafe { NSAppearanceNameDarkAqua },
         ]);
-        view.effectiveAppearance()
+        appearance
             .bestMatchFromAppearancesWithNames(&names)
             .is_some_and(|name| &*name == unsafe { NSAppearanceNameDarkAqua })
     }
 
-    pub(crate) fn settings_card(dark: bool) -> Retained<NSColor> {
+    /// The detail pane, which sits below the sidebar and its cards.
+    pub(crate) fn settings_background_for(dark: bool) -> Retained<NSColor> {
         if dark {
-            Self::settings_background()
-                .blendedColorWithFraction_ofColor(0.055, &Self::label())
-                .unwrap_or_else(NSColor::controlBackgroundColor)
+            Self::rgba(0.078, 0.082, 0.092, 1.0)
         } else {
-            NSColor::controlBackgroundColor()
+            Self::rgba(0.980, 0.980, 0.982, 1.0)
+        }
+    }
+
+    pub(crate) fn settings_sidebar(dark: bool) -> Retained<NSColor> {
+        if dark {
+            Self::rgba(0.106, 0.110, 0.122, 1.0)
+        } else {
+            Self::rgba(1.0, 1.0, 1.0, 1.0)
+        }
+    }
+
+    /// A group of settings, and a window shown on a stage in the dark appearance.
+    pub fn settings_card(dark: bool) -> Retained<NSColor> {
+        if dark {
+            Self::rgba(0.110, 0.114, 0.126, 1.0)
+        } else {
+            Self::rgba(0.955, 0.956, 0.960, 1.0)
         }
     }
 
     pub(crate) fn settings_card_border(dark: bool) -> Retained<NSColor> {
-        if dark { NSColor::colorWithWhite_alpha(1.0, 0.10) } else { Self::separator() }
+        if dark {
+            Self::rgba(1.0, 1.0, 1.0, 0.075)
+        } else {
+            Self::rgba(0.0, 0.0, 0.0, 0.065)
+        }
+    }
+
+    /// The well behind a live preview.
+    pub fn settings_stage(dark: bool) -> Retained<NSColor> {
+        if dark {
+            Self::rgba(0.062, 0.065, 0.076, 1.0)
+        } else {
+            Self::rgba(0.955, 0.956, 0.960, 1.0)
+        }
+    }
+
+    /// A selected row; hovering shows a fainter version of it.
+    pub(crate) fn settings_highlight(dark: bool) -> Retained<NSColor> {
+        if dark {
+            Self::rgba(1.0, 1.0, 1.0, 0.09)
+        } else {
+            Self::rgba(0.0, 0.0, 0.0, 0.045)
+        }
     }
 
     pub fn label() -> Retained<NSColor> { NSColor::labelColor() }
@@ -82,11 +127,16 @@ impl Color {
 
     pub fn window_background() -> Retained<NSColor> { NSColor::windowBackgroundColor() }
 
-    /// Subtle detail-pane background for settings windows.
+    /// Detail-pane background for settings windows, following the appearance it draws in.
     pub fn settings_background() -> Retained<NSColor> {
-        Self::window_background()
-            .blendedColorWithFraction_ofColor(0.035, &Self::label())
-            .unwrap_or_else(Self::window_background)
+        let provider = RcBlock::new(|appearance: NonNull<NSAppearance>| {
+            let dark = Self::is_dark_in(unsafe { appearance.as_ref() });
+            Retained::autorelease_ptr(Self::settings_background_for(dark))
+        });
+        // The typed binding needs an objc2-app-kit feature nothing else here uses.
+        unsafe {
+            msg_send![NSColor::class(), colorWithName: None::<&NSString>, dynamicProvider: &*provider]
+        }
     }
 
     pub fn under_page_background() -> Retained<NSColor> { NSColor::underPageBackgroundColor() }

@@ -81,8 +81,12 @@ impl CgsTrackpadView {
         let rect = CGRect::new(CGPoint::new(0.5, 0.5), size);
         let bezel = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius);
         // A dark pad stays near black, so that the accent glows against it.
-        let (surface, edge) = if Color::is_dark(self) { (0.12, 0.32) } else { (1.0, 0.22) };
-        NSColor::colorWithWhite_alpha(surface, 1.0).setFill();
+        let (surface, edge) = if Color::is_dark(self) {
+            (Color::rgba(0.095, 0.098, 0.112, 1.0), 0.32)
+        } else {
+            (Color::rgba(1.0, 1.0, 1.0, 1.0), 0.22)
+        };
+        surface.setFill();
         bezel.fill();
         let edge = if contrast { 0.65 } else { edge };
         Color::label().colorWithAlphaComponent(edge).setStroke();

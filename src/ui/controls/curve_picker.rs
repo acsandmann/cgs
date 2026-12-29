@@ -12,6 +12,7 @@ use objc2_app_kit::{
 use objc2_foundation::NSString;
 
 use crate::ui::bridge::callback;
+use crate::ui::style::Color;
 use crate::ui::view::{NativeControl, NativeView, track_hover};
 use crate::ui::{CGPoint, CGRect, CGSize, Ui};
 
@@ -321,20 +322,24 @@ impl CgsCurvePicker {
         let hovered = state.hovered.get();
         let accent = NSColor::controlAccentColor();
         let muted = NSColor::tertiaryLabelColor();
-        let background = NSColor::controlBackgroundColor();
         let label = NSColor::labelColor();
-        let dark = crate::ui::style::Color::is_dark(self);
+        let dark = Color::is_dark(self);
+        // A recessed well in a dark card, or a paper one in a light card.
+        let background = if dark {
+            Color::settings_stage(true)
+        } else {
+            NSColor::controlBackgroundColor()
+        };
         let mix = |base: &Retained<NSColor>, fraction, ink: &NSColor| {
             base.blendedColorWithFraction_ofColor(fraction, ink)
                 .unwrap_or_else(|| base.clone())
         };
-        let rest_fill = mix(&background, if dark { 0.08 } else { 0.035 }, &label);
         let fill = if dragging {
-            mix(&rest_fill, if dark { 0.10 } else { 0.06 }, &accent)
+            mix(&background, if dark { 0.10 } else { 0.06 }, &accent)
         } else if hovered && enabled {
-            mix(&background, if dark { 0.12 } else { 0.06 }, &label)
+            Color::settings_card(dark)
         } else {
-            rest_fill
+            background.clone()
         };
         let bezel = self.bezel();
         fill.setFill();
