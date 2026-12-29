@@ -14,6 +14,7 @@ use crate::ui::{Insets, Ui};
 /// Compact preference content; AppKit controls provide their own appearance.
 pub struct SettingsGroup {
     surface: Option<GroupBox>,
+    card_rows: bool,
     grid: Rc<Grid>,
     rows: Vec<SettingsRow>,
     dividers: Vec<Divider>,
@@ -30,7 +31,20 @@ impl SettingsGroup {
         });
         Self {
             surface: Some(surface),
+            card_rows: true,
             grid,
+            rows: Vec::new(),
+            dividers: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// Card-rhythm rows with dividers, without an outer card surface.
+    pub fn embedded(ui: &Ui) -> Self {
+        Self {
+            surface: None,
+            card_rows: true,
+            grid: Rc::new(Grid::new(ui).spacing(11.0, 24.0)),
             rows: Vec::new(),
             dividers: Vec::new(),
             lines: Vec::new(),
@@ -40,6 +54,7 @@ impl SettingsGroup {
     pub fn plain(ui: &Ui) -> Self {
         Self {
             surface: None,
+            card_rows: false,
             grid: Rc::new(Grid::new(ui).spacing(8.0, 20.0)),
             rows: Vec::new(),
             dividers: Vec::new(),
@@ -50,7 +65,7 @@ impl SettingsGroup {
     pub fn row(mut self, row: impl Into<SettingsRow>) -> Self {
         let row = row.into();
         let grid = self.grid.ns_grid_view();
-        if self.surface.is_some() && !self.rows.is_empty() {
+        if self.card_rows && !self.rows.is_empty() {
             let divider = Divider::new(&row.ui);
             let separator = grid.addRowWithViews(&objc2_foundation::NSArray::from_slice(&[
                 divider.ns_view(),
@@ -90,7 +105,7 @@ impl SettingsGroup {
                     &objc2_foundation::NSArray::from_retained_slice(&[baseline]),
                 );
             }
-            if self.surface.is_some() {
+            if self.card_rows {
                 // Rows with short controls, such as switches, keep the card's even rhythm.
                 let height = cells.iter().map(|cell| cell.fittingSize().height).fold(0.0, f64::max);
                 let padding = ((Metrics::ROW_MIN_HEIGHT - height) / 2.0).max(0.0);
@@ -98,7 +113,7 @@ impl SettingsGroup {
                 added.setBottomPadding(padding);
             }
         }
-        if self.surface.is_some() && !row.wide {
+        if self.card_rows && !row.wide {
             // Prefer enough room for explanations before compressing them to a
             // narrow strip. Yield to wide native controls and text field content.
             let label_width = row
@@ -110,7 +125,7 @@ impl SettingsGroup {
             label_width.setActive(true);
         }
         grid.columnAtIndex(0).setXPlacement(objc2_app_kit::NSGridCellPlacement::Fill);
-        grid.columnAtIndex(1).setXPlacement(if self.surface.is_none() {
+        grid.columnAtIndex(1).setXPlacement(if !self.card_rows {
             objc2_app_kit::NSGridCellPlacement::Leading
         } else {
             objc2_app_kit::NSGridCellPlacement::Trailing
@@ -155,27 +170,35 @@ impl FormAlignment {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SectionStyle {
+    Card,
+    Embedded,
+    Plain,
+}
+
 pub struct Section {
     ui: Ui,
     stack: VStack,
     header: Rc<VStack>,
     header_container: Rc<HStack>,
     group: Option<SettingsGroup>,
-    plain: bool,
+    style: SectionStyle,
     trailing_controls: bool,
     alignment: Option<Rc<FormAlignment>>,
 }
 impl Section {
-    pub fn new(ui: &Ui, title: &str) -> Self {
+    fn with_style(ui: &Ui, title: &str, style: SectionStyle, trailing_controls: bool) -> Self {
         let header = Rc::new(VStack::new(ui).spacing(2.0));
         if !title.is_empty() {
             header.add(SectionTitle::new(ui, title));
         }
+        let left = if matches!(style, SectionStyle::Embedded) { 0.0 } else { 12.0 };
         let header_container = Rc::new(
             HStack::new(ui)
                 .insets(Insets {
                     top: 0.0,
-                    left: 12.0,
+                    left,
                     bottom: 0.0,
                     right: 0.0,
                 })
@@ -189,19 +212,24 @@ impl Section {
             header,
             header_container,
             group: None,
-            plain: false,
-            trailing_controls: true,
+            style,
+            trailing_controls,
             alignment: None,
         }
     }
 
+    pub fn new(ui: &Ui, title: &str) -> Self {
+        Self::with_style(ui, title, SectionStyle::Card, true)
+    }
+
+    /// Card-rhythm rows with dividers, without an outer card surface, for use inside an existing card.
+    pub fn embedded(ui: &Ui, title: &str) -> Self {
+        Self::with_style(ui, title, SectionStyle::Embedded, true)
+    }
+
     /// An aligned native preferences form without a grouped card or row dividers.
     pub fn form(ui: &Ui, title: &str) -> Self {
-        Self {
-            plain: true,
-            trailing_controls: false,
-            ..Self::new(ui, title)
-        }
+        Self::with_style(ui, title, SectionStyle::Plain, false)
     }
 
     /// Register the form with a shared title column. Call before adding rows.
@@ -235,10 +263,10 @@ impl Section {
 
     pub fn row(mut self, row: impl Into<SettingsRow>) -> Self {
         let group = self.group.take().unwrap_or_else(|| {
-            let group = if self.plain {
-                SettingsGroup::plain(&self.ui)
-            } else {
-                SettingsGroup::new(&self.ui)
+            let group = match self.style {
+                SectionStyle::Card => SettingsGroup::new(&self.ui),
+                SectionStyle::Embedded => SettingsGroup::embedded(&self.ui),
+                SectionStyle::Plain => SettingsGroup::plain(&self.ui),
             };
             if let Some(alignment) = &self.alignment {
                 alignment.grids.borrow_mut().push(Weak::new(group.grid.ns_grid_view()));

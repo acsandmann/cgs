@@ -110,6 +110,7 @@ impl SettingsListCell {
         navigation: bool,
         external: bool,
         opens: bool,
+        embedded: bool,
     ) -> Retained<Self> {
         let title = Rc::new(Label::new(ui, "").truncating());
         let summary = (!inline).then(|| Rc::new(crate::ui::text::Caption::single_line(ui, "")));
@@ -154,12 +155,17 @@ impl SettingsListCell {
             button.width(16.0);
             button
         });
-        let mut row = crate::ui::layout::HStack::new(ui).insets(crate::ui::Insets {
-            top: 8.0,
-            left: 12.0,
-            bottom: 8.0,
-            right: 12.0,
-        });
+        let insets = if embedded {
+            uniform_insets(0.0)
+        } else {
+            crate::ui::Insets {
+                top: 8.0,
+                left: 12.0,
+                bottom: 8.0,
+                right: 12.0,
+            }
+        };
+        let mut row = crate::ui::layout::HStack::new(ui).insets(insets);
         if let Some(icon) = &icon {
             row = row.push(icon.clone().into_super().into_super());
         }
@@ -280,6 +286,7 @@ pub struct SettingsList<T: 'static> {
     trailing_summary: Rc<Cell<bool>>,
     navigation: Rc<Cell<bool>>,
     external: Rc<Cell<bool>>,
+    embedded: Rc<Cell<bool>>,
 }
 impl<T: 'static> SettingsList<T> {
     pub fn new(
@@ -304,6 +311,8 @@ impl<T: 'static> SettingsList<T> {
         let row_navigation = navigation.clone();
         let external = Rc::new(Cell::new(false));
         let row_external = external.clone();
+        let embedded = Rc::new(Cell::new(false));
+        let row_embedded = embedded.clone();
         let table = Table::new(ui).column("item", "", 0.0).on_double_click(move |index| {
             if let Some(open) = double_open.borrow_mut().as_mut() {
                 open(index);
@@ -326,6 +335,7 @@ impl<T: 'static> SettingsList<T> {
                         // Opening a sheet can synchronously ask AppKit to rebuild this cell
                         // while the open callback holds its mutable borrow.
                         opens.try_borrow().map_or(true, |open| open.is_some()),
+                        row_embedded.get(),
                     );
                     cell.setIdentifier(Some(&identifier));
                     cell
@@ -392,7 +402,18 @@ impl<T: 'static> SettingsList<T> {
             trailing_summary,
             navigation,
             external,
+            embedded,
         }
+    }
+
+    /// Render flush inside an enclosing settings card without a nested border or outer padding.
+    pub fn set_embedded(&self) {
+        self.embedded.set(true);
+        if let Some(box_view) = self.surface.ns_view().downcast_ref::<objc2_app_kit::NSBox>() {
+            box_view.setTransparent(true);
+            box_view.setBorderWidth(0.0);
+        }
+        self.table.ns_table_view().setRowHeight(28.0);
     }
 
     /// Expand to every row so an enclosing settings page owns scrolling.

@@ -209,6 +209,16 @@ impl NumberSlider {
 
     pub fn new(ui: &Ui, slider: std::rc::Rc<Slider>, field: std::rc::Rc<NumberField>) -> Self {
         field.hide_stepper();
+        slider.ns_slider().setContentHuggingPriority_forOrientation(
+            250.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        let preferred = slider
+            .ns_view()
+            .widthAnchor()
+            .constraintEqualToConstant(crate::ui::view::Metrics::SLIDER_WIDTH);
+        preferred.setPriority(500.0);
+        preferred.setActive(true);
         Self {
             stack: HStack::new(ui).spacing(12.0).push(slider).push(field),
         }

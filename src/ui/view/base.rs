@@ -252,10 +252,10 @@ define_class!(
             if self.ivars().edges.get() & 2 == 0 { shape.origin.y -= radius; shape.size.height += radius; }
             NSGraphicsContext::saveGraphicsState_class();
             NSBezierPath::bezierPathWithRect(bounds).addClip();
+            use crate::ui::style::Color;
             let fill = if self.ivars().highlight {
-                NSColor::quaternarySystemFillColor()
+                Color::quaternary_system_fill()
             } else {
-                use crate::ui::style::Color;
                 Color::settings_card(Color::is_dark(self))
             };
             fill.setFill();

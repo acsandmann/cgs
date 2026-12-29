@@ -127,11 +127,10 @@ impl Color {
 
     pub fn window_background() -> Retained<NSColor> { NSColor::windowBackgroundColor() }
 
-    /// Detail-pane background for settings windows, following the appearance it draws in.
-    pub fn settings_background() -> Retained<NSColor> {
-        let provider = RcBlock::new(|appearance: NonNull<NSAppearance>| {
+    fn dynamic(make: impl Fn(bool) -> Retained<NSColor> + 'static) -> Retained<NSColor> {
+        let provider = RcBlock::new(move |appearance: NonNull<NSAppearance>| {
             let dark = Self::is_dark_in(unsafe { appearance.as_ref() });
-            Retained::autorelease_ptr(Self::settings_background_for(dark))
+            Retained::autorelease_ptr(make(dark))
         });
         // The typed binding needs an objc2-app-kit feature nothing else here uses.
         unsafe {
@@ -139,9 +138,86 @@ impl Color {
         }
     }
 
+    fn dynamic_fill(alpha: f64) -> Retained<NSColor> {
+        Self::dynamic(move |dark| {
+            NSColor::colorWithWhite_alpha(if dark { 1.0 } else { 0.0 }, alpha)
+        })
+    }
+
+    /// Detail-pane background for settings windows, following the appearance it draws in.
+    pub fn settings_background() -> Retained<NSColor> {
+        Self::dynamic(Self::settings_background_for)
+    }
+
+    pub fn system_fill() -> Retained<NSColor> {
+        if objc2::available!(macos = 14.0) {
+            NSColor::systemFillColor()
+        } else {
+            Self::dynamic_fill(0.10)
+        }
+    }
+
+    pub fn secondary_system_fill() -> Retained<NSColor> {
+        if objc2::available!(macos = 14.0) {
+            NSColor::secondarySystemFillColor()
+        } else {
+            Self::dynamic_fill(0.08)
+        }
+    }
+
+    pub fn tertiary_system_fill() -> Retained<NSColor> {
+        if objc2::available!(macos = 14.0) {
+            NSColor::tertiarySystemFillColor()
+        } else {
+            Self::dynamic_fill(0.05)
+        }
+    }
+
+    pub fn quaternary_system_fill() -> Retained<NSColor> {
+        if objc2::available!(macos = 14.0) {
+            NSColor::quaternarySystemFillColor()
+        } else {
+            Self::dynamic_fill(0.03)
+        }
+    }
+
     pub fn under_page_background() -> Retained<NSColor> { NSColor::underPageBackgroundColor() }
 
     pub fn rgba(r: f64, g: f64, b: f64, a: f64) -> Retained<NSColor> {
         NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_fills_and_dynamic_fallback_resolve_for_light_and_dark() {
+        let _ = (
+            Color::system_fill(),
+            Color::secondary_system_fill(),
+            Color::tertiary_system_fill(),
+            Color::quaternary_system_fill(),
+        );
+        let fill = Color::dynamic_fill(0.05);
+        for (name, expected_white) in [
+            (unsafe { NSAppearanceNameAqua }, 0.0),
+            (unsafe { NSAppearanceNameDarkAqua }, 1.0),
+        ] {
+            let appearance = NSAppearance::appearanceNamed(name).unwrap();
+            let resolved = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
+            let out = resolved.clone();
+            let fill_ref = fill.clone();
+            appearance.performAsCurrentDrawingAppearance(&RcBlock::new(move || {
+                let srgb = fill_ref
+                    .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+                    .unwrap();
+                out.set((srgb.redComponent(), srgb.alphaComponent()));
+            }));
+            let (white, alpha) = resolved.get();
+            assert!((white - expected_white).abs() < 1e-6);
+            assert!((alpha - 0.05).abs() < 1e-6);
+        }
     }
 }

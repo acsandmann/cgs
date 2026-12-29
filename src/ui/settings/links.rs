@@ -31,6 +31,9 @@ impl SettingsLinkList {
         Self(list)
     }
 
+    /// Render flush inside an enclosing settings card without a nested border.
+    pub fn set_embedded(&self) { self.0.set_embedded(); }
+
     /// Replace the links, unless they already match.
     pub fn set_links(&self, links: &[SettingsLink]) { self.0.set_rows_if_changed(links.to_vec()); }
 }

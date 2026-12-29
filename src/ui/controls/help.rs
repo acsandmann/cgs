@@ -97,6 +97,10 @@ impl HelpButton {
                 self,
                 NSRectEdge::MaxX,
             );
+            NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
+                NSHapticFeedbackPattern::LevelChange,
+                NSHapticFeedbackPerformanceTime::DrawCompleted,
+            );
         }
     }
 }

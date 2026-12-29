@@ -3,7 +3,7 @@ use std::cell::Cell;
 use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAppearanceCustomization, NSColor, NSEvent, NSTrackingArea,
+    NSAccessibility, NSAppearanceCustomization, NSEvent, NSTrackingArea,
     NSTrackingAreaOptions, NSView,
 };
 
@@ -51,7 +51,7 @@ define_class!(
             let Some(layer) = self.layer() else { return };
             self.effectiveAppearance().performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
                 let fill = if self.ivars().toolbar {
-                    NSColor::systemFillColor()
+                    Color::system_fill()
                 } else {
                     Color::settings_highlight(Color::is_dark(self))
                 };

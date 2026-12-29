@@ -19,6 +19,7 @@ use crate::ui::controls::{Button, Popup};
 use crate::ui::image::Symbol;
 use crate::ui::input::SearchField;
 use crate::ui::layout::{Divider, GroupBox, HStack, VStack, uniform_insets};
+use crate::ui::style::Color;
 use crate::ui::text::Caption;
 use crate::ui::view::{HoverHighlight, NativeControl, NativeView, View, WeakView};
 use crate::ui::window::Popover;
@@ -352,7 +353,7 @@ impl SymbolPicker {
         let field = GroupBox::with_insets(ui, button.ns_view().retain(), uniform_insets(0.0));
         let surface = field.ns_view().downcast_ref::<NSBox>().unwrap();
         surface.setCornerRadius(7.0);
-        surface.setFillColor(&NSColor::quaternarySystemFillColor());
+        surface.setFillColor(&Color::quaternary_system_fill());
         field.width(FIELD_WIDTH);
         field.height(26.0);
         Self {
@@ -408,9 +409,9 @@ impl SymbolPicker {
 
 fn display(button: &NSButton, field: &NSView, name: &str) {
     let fill = if name.is_empty() {
-        NSColor::quaternarySystemFillColor()
+        Color::quaternary_system_fill()
     } else {
-        NSColor::tertiarySystemFillColor()
+        Color::tertiary_system_fill()
     };
     field.downcast_ref::<NSBox>().unwrap().setFillColor(&fill);
     let full_name = (!name.is_empty()).then(|| NSString::from_str(name));

@@ -8,6 +8,7 @@ use objc2_foundation::{NSMutableAttributedString, NSNumber, NSRange, NSString};
 
 use crate::ui::Ui;
 use crate::ui::bridge::callback;
+use crate::ui::style::Color;
 use crate::ui::text::Label;
 use crate::ui::view::{NativeControl, NativeView};
 
@@ -450,13 +451,13 @@ impl RecorderButton {
         let fill = if recording {
             NSColor::controlBackgroundColor()
         } else if self.isEnabled() && self.ivars().focused.get() {
-            NSColor::systemFillColor()
+            Color::system_fill()
         } else if self.isEnabled() && hovered {
-            NSColor::secondarySystemFillColor()
+            Color::secondary_system_fill()
         } else if bound {
-            NSColor::tertiarySystemFillColor()
+            Color::tertiary_system_fill()
         } else {
-            NSColor::quaternarySystemFillColor()
+            Color::quaternary_system_fill()
         };
         surface.setFillColor(&fill);
     }
