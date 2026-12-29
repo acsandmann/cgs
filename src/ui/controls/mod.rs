@@ -17,6 +17,7 @@ mod slider;
 mod symbol_picker;
 mod thumbnail_picker;
 mod toggle;
+mod trackpad;
 
 pub use actions::*;
 pub use button::*;
@@ -34,3 +35,4 @@ pub use slider::*;
 pub use symbol_picker::*;
 pub use thumbnail_picker::*;
 pub use toggle::*;
+pub use trackpad::*;

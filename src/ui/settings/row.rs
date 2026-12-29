@@ -169,6 +169,21 @@ impl SettingsRow {
         self
     }
 
+    /// Place `view`, such as a button that tries the setting, before the control. The two are
+    /// then enabled and disabled together.
+    pub fn leading_accessory(mut self, view: impl NativeView) -> Self {
+        let host = self.line.get().map_or(self.value.ns_stack_view(), |line| line.ns_stack_view());
+        self.control.ns_view().removeFromSuperview();
+        let line = HStack::new(&self.ui).spacing(8.0).push(view).push(self.control);
+        host.insertArrangedSubview_atIndex(line.ns_view(), 0);
+        if self.line.get().is_none() {
+            let width = self.value.ns_view().widthAnchor();
+            line.ns_view().widthAnchor().constraintEqualToAnchor(&width).setActive(true);
+        }
+        self.control = Box::new(line);
+        self
+    }
+
     pub fn set_validation(&self, value: &Validation) { self.validation.set_validation(value); }
 
     pub fn control_view(&self) -> &NSView { self.control.ns_view() }

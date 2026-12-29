@@ -2092,6 +2092,125 @@ fn curve_picker_snaps_previews_commits_and_releases(ui: &Ui) {
     assert_eq!(Rc::strong_count(&events), 1);
 }
 
+fn trackpad_draws_its_pose_and_describes_it(ui: &Ui) {
+    use cgs::ui::controls::{TrackpadAxis, TrackpadPose, TrackpadView};
+    let trackpad = TrackpadView::new(ui, CGSize::new(156.0, 98.0));
+    let view = trackpad.ns_view();
+    let label = || view.accessibilityLabel().unwrap().to_string();
+    let draw = |pose| {
+        trackpad.set_pose(pose);
+        autoreleasepool(|_| {
+            let image = view.bitmapImageRepForCachingDisplayInRect(view.bounds()).unwrap();
+            view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &image);
+            let length = (image.bytesPerRow() * image.pixelsHigh()) as usize;
+            unsafe { std::slice::from_raw_parts(image.bitmapData(), length) }.to_vec()
+        })
+    };
+    assert_eq!(label(), "3-finger swipe right");
+    assert!(
+        view.hitTest(CGPoint::new(20.0, 20.0)).is_none(),
+        "its button takes the click"
+    );
+    let pose = TrackpadPose {
+        progress: 0.3,
+        ..Default::default()
+    };
+    let drawn = draw(pose);
+    assert_eq!(drawn, draw(pose));
+    for other in [
+        TrackpadPose { progress: 0.6, ..pose },
+        TrackpadPose { inverted: true, ..pose },
+        TrackpadPose { travel: 0.4, ..pose },
+        TrackpadPose { fingers: 5, ..pose },
+        TrackpadPose { enabled: false, ..pose },
+    ] {
+        assert_ne!(drawn, draw(other), "{other:?}");
+    }
+    assert_eq!(
+        draw(TrackpadPose { fingers: 9, ..pose }),
+        draw(TrackpadPose { fingers: 5, ..pose })
+    );
+    let axis = TrackpadAxis::Vertical;
+    draw(TrackpadPose {
+        axis,
+        inverted: true,
+        fingers: 4,
+        enabled: false,
+        ..pose
+    });
+    assert_eq!(label(), "4-finger swipe down, off");
+}
+
+fn settings_links_open_and_keep_unchanged_rows(ui: &Ui) {
+    use cgs::ui::settings::{SettingsLink, SettingsLinkList};
+    let opened = Rc::new(Cell::new(None));
+    let received = opened.clone();
+    let list = SettingsLinkList::new(ui, "Links", move |index| received.set(Some(index)));
+    let links = ["Animations", "Workspaces"].map(|title| SettingsLink {
+        title: title.into(),
+        symbol: "gearshape".into(),
+        summary: "On".into(),
+    });
+    list.set_links(&links);
+    let table = find::<objc2_app_kit::NSTableView>(list.ns_view()).unwrap();
+    let cell = || table.viewAtColumn_row_makeIfNecessary(0, 0, true).unwrap();
+    let first = cell();
+    list.set_links(&links);
+    assert!(std::ptr::eq(&*cell(), &*first));
+    let second = objc2_foundation::NSIndexSet::indexSetWithIndex(1);
+    table.selectRowIndexes_byExtendingSelection(&second, false);
+    action(&table);
+    assert_eq!(opened.get(), Some(1));
+}
+
+fn preview_stage_replays_and_keeps_its_caption(ui: &Ui) {
+    use cgs::ui::controls::TrackpadView;
+    use cgs::ui::settings::PreviewStage;
+    let replays = Rc::new(Cell::new(0));
+    let count = replays.clone();
+    autoreleasepool(|_| {
+        let views = [(), ()].map(|()| TrackpadView::new(ui, CGSize::new(156.0, 98.0)));
+        let stage = PreviewStage::new(ui, 102.0, "Click to replay", "Replay preview")
+            .card("First", &views[0])
+            .card("Second", &views[1])
+            .on_replay(move || count.set(count.get() + 1));
+        stage.set_caption("Off");
+        let caption = stage.caption();
+        let section = stage.into_section();
+        section.width(600.0);
+        section.ns_view().layoutSubtreeIfNeeded();
+        for view in &views {
+            let button = unsafe { view.ns_view().superview() }.unwrap();
+            let button = button.downcast::<objc2_app_kit::NSButton>().unwrap();
+            assert_eq!(button.toolTip().unwrap().to_string(), "Click to replay");
+            assert_eq!(button.frame().size, CGSize::new(253.0, 102.0));
+            assert_eq!(view.ns_view().frame().origin, CGPoint::new(48.5, 2.0));
+            unsafe { button.performClick(None) };
+        }
+        assert_eq!(replays.get(), 2);
+        assert_eq!(caption.ns_text_field().stringValue().to_string(), "Off");
+        assert!(caption.ns_view().isDescendantOf(section.ns_view()));
+    });
+    assert_eq!(Rc::strong_count(&replays), 1);
+}
+
+fn leading_accessory_joins_the_rows_control(ui: &Ui) {
+    for suffix in [false, true] {
+        let row = SettingsRow::new(ui, "Pattern", Popup::new(ui)).tooltip("Help");
+        let row = if suffix { row.suffix("ms") } else { row };
+        let popup = objc2::Message::retain(row.control_view());
+        let row = row.leading_accessory(Button::new(ui, "Test"));
+        row.width(400.0);
+        row.ns_view().layoutSubtreeIfNeeded();
+        let button = find::<objc2_app_kit::NSButton>(row.control_view()).unwrap();
+        assert!(popup.isDescendantOf(row.control_view()));
+        assert_eq!(popup.toolTip().unwrap().to_string(), "Help");
+        assert!(button.frame().origin.x < popup.frame().origin.x);
+        row.control().set_enabled(false);
+        assert!(!button.isEnabled());
+    }
+}
+
 fn frame_timer_and_accessibility_observer_teardown(ui: &Ui) {
     use std::time::Duration;
 
@@ -2758,6 +2877,10 @@ fn main() {
         preview_reordering_preserves_window_identity(&ui);
         layout_preview_illustration_chrome_survives_fractional_resizes(&ui);
         curve_picker_snaps_previews_commits_and_releases(&ui);
+        trackpad_draws_its_pose_and_describes_it(&ui);
+        settings_links_open_and_keep_unchanged_rows(&ui);
+        preview_stage_replays_and_keeps_its_caption(&ui);
+        leading_accessory_joins_the_rows_control(&ui);
         frame_timer_and_accessibility_observer_teardown(&ui);
         header_and_list_hover_are_local(&ui);
         settings_hover_keeps_selection_and_hit_targets(&ui);
